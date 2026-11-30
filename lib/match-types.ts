@@ -1,6 +1,8 @@
-// Types and browser-storage helpers for real match results.
-// Reports are kept in this browser (localStorage) for now.
-// In the "save reports" step we switch this to the Supabase `reports` table.
+import { createClient } from "@/lib/supabase/client"
+
+// Types and helpers for real match results.
+// Reports are saved to the Supabase `reports` table (private to each signed-in user).
+// If a save fails, the report is kept in this browser so the user never loses a result.
 
 export type Commute = "drive" | "transit"
 
@@ -64,35 +66,84 @@ export interface SavedReport {
   response: MatchResponse
 }
 
-const KEY = "yycnest:reports"
+const LOCAL_KEY = "yycnest:reports"
+const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 
-export function loadReports(): SavedReport[] {
+export type NewReport = Omit<SavedReport, "id" | "createdAt">
+
+function readLocal(): SavedReport[] {
   try {
-    const raw = window.localStorage.getItem(KEY)
+    const raw = window.localStorage.getItem(LOCAL_KEY)
     return raw ? (JSON.parse(raw) as SavedReport[]) : []
   } catch {
     return []
   }
 }
 
-export function saveReport(report: SavedReport) {
+function writeLocal(list: SavedReport[]) {
   try {
-    const all = loadReports().filter((r) => r.id !== report.id)
-    window.localStorage.setItem(KEY, JSON.stringify([report, ...all].slice(0, 30)))
+    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 30)))
   } catch {
-    // storage full or blocked: the results page will say it could not find the report
+    // storage blocked or full
   }
 }
 
-export function getReport(id: string): SavedReport | undefined {
-  return loadReports().find((r) => r.id === id)
+function rowToReport(row: any): SavedReport {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    inputText: row.input_text,
+    hasDog: Boolean(row.profile?.hasDog),
+    commute: row.profile?.commute === "transit" ? "transit" : "drive",
+    response: row.results as MatchResponse,
+  }
 }
 
-export function deleteReport(id: string) {
+// Saves to Supabase and returns the new report's id.
+export async function saveReport(report: NewReport): Promise<string> {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(loadReports().filter((r) => r.id !== id)))
+    const supabase = createClient()
+    const { data: auth } = await supabase.auth.getUser()
+    if (!auth.user) throw new Error("not signed in")
+    const { data, error } = await supabase
+      .from("reports")
+      .insert({
+        user_id: auth.user.id,
+        input_text: report.inputText,
+        profile: { hasDog: report.hasDog, commute: report.commute, summary: report.response.profile?.summary ?? null },
+        results: report.response,
+        report_md: null,
+      })
+      .select("id")
+      .single()
+    if (error || !data) throw error ?? new Error("no row returned")
+    return data.id as string
   } catch {
-    // ignore
+    // Keep the result in this browser instead of losing it.
+    const id = "local-" + newReportId()
+    writeLocal([{ id, createdAt: new Date().toISOString(), ...report }, ...readLocal()])
+    return id
+  }
+}
+
+export async function getReport(id: string): Promise<SavedReport | undefined> {
+  if (!isUuid(id)) return readLocal().find((r) => r.id === id)
+  const { data, error } = await createClient().from("reports").select("*").eq("id", id).maybeSingle()
+  if (error || !data) return undefined
+  return rowToReport(data)
+}
+
+export async function loadReports(): Promise<SavedReport[]> {
+  const { data, error } = await createClient().from("reports").select("*").order("created_at", { ascending: false }).limit(50)
+  const remote = error || !data ? [] : data.map(rowToReport)
+  return [...remote, ...readLocal()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+export async function deleteReport(id: string): Promise<void> {
+  if (isUuid(id)) {
+    await createClient().from("reports").delete().eq("id", id)
+  } else {
+    writeLocal(readLocal().filter((r) => r.id !== id))
   }
 }
 
