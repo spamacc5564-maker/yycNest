@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { cn } from "@/lib/utils"
-import { newReportId, saveReport, type Commute, type MatchResponse } from "@/lib/match-types"
+import { saveReport, type Commute, type MatchResponse } from "@/lib/match-types"
 
 const EXAMPLES = [
   "Moving from Toronto with a husky. I drive. I want parks and a rec centre.",
@@ -77,10 +77,10 @@ export default function NewMatchPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: text.trim() + extra, hasDog, commute }),
       })
-      const data = (await res.json()) as MatchResponse
+      const data = (await res.json().catch(() => null)) as MatchResponse | null
+      if (!data) throw new Error("The service took too long to respond.")
       if (!res.ok || !data.ok) throw new Error(data.error || "Something went wrong.")
-      const id = newReportId()
-      saveReport({ id, createdAt: new Date().toISOString(), inputText: text.trim(), hasDog, commute, response: data })
+      const id = await saveReport({ inputText: text.trim(), hasDog, commute, response: data })
       router.push(`/app/match/${id}`)
     } catch (err) {
       if (timer.current) clearInterval(timer.current)
