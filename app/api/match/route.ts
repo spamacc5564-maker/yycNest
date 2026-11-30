@@ -1,11 +1,17 @@
 import { NextResponse } from "next/server"
+import { createClient } from "@/lib/supabase/server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash"
-const FALLBACK_MODEL = "gemini-2.5-flash"
+
+// Models are tried in this order. If GEMINI_MODEL is set in Vercel it goes first.
+const MODELS = Array.from(
+  new Set([process.env.GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.6-flash"].filter(Boolean) as string[]),
+)
+const PER_CALL_MS = 12000 // one attempt on one model
+const TOTAL_BUDGET_MS = 50000 // whole match, so we always answer before Vercel's 60 s limit
 
 // ---------- Types ----------
 type Weights = { parks: number; rec: number; offleash: number; schools: number; lrt: number }
@@ -24,19 +30,29 @@ type MatchInput = {
   commute?: "drive" | "transit" | "both"
   priorities?: Partial<Weights>
 }
+type Profile = {
+  has_dog: boolean
+  commute_mode: "drive" | "transit" | "both"
+  has_kids: boolean
+  weights: Weights
+  summary: string
+}
+type Narration = {
+  communities: { community: string; headline: string; why: string; tradeoff: string }[]
+}
+type Verdict = { ok: boolean; issues: any[] }
 type TraceStep = { agent: string; status: string; ms: number; detail?: string }
+type Ctx = { deadline: number }
 
 const DATA_LIMITS =
   "This tool uses City of Calgary open data on parks, recreation facilities, off-leash areas, schools and LRT access. It does not cover safety, commute time, restaurants, or housing prices."
 
 // ---------- Helpers ----------
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
 const clamp = (n: unknown, lo: number, hi: number, fallback: number) => {
   const v = Number(n)
   return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback
 }
-
 function parseJson<T>(text: string): T {
   const cleaned = text.replace(/```json|```/g, "").trim()
   const start = cleaned.indexOf("{")
@@ -44,7 +60,6 @@ function parseJson<T>(text: string): T {
   if (start === -1 || end === -1) throw new Error("Model did not return JSON")
   return JSON.parse(cleaned.slice(start, end + 1)) as T
 }
-
 function partsOf(data: any): any[] {
   const parts = data?.candidates?.[0]?.content?.parts
   if (!Array.isArray(parts)) {
@@ -53,65 +68,84 @@ function partsOf(data: any): any[] {
   }
   return parts
 }
-
 function textOf(data: any): string {
   return partsOf(data)
     .filter((p) => typeof p.text === "string" && !p.thought)
     .map((p) => p.text)
     .join("\n")
 }
+const issueText = (i: any): string =>
+  typeof i === "string" ? i : [i?.community, i?.problem || i?.claim].filter(Boolean).join(": ") || "Unspecified issue"
 
-// Our agents mostly reformat and check data, so keep the model's "thinking" as low as possible for speed.
+// Our agents mostly reformat and check data, so keep the model's "thinking" low for speed.
+// ("minimal" is not supported on Gemini 3.8 Flash, so we use "low".)
 function thinkingFor(model: string): Record<string, unknown> | undefined {
-  if (model.startsWith("gemini-3")) return { thinkingLevel: "minimal" }
+  if (model.startsWith("gemini-3")) return { thinkingLevel: "low" }
   if (model.startsWith("gemini-2.5")) return { thinkingBudget: 0 }
   return undefined
 }
 
-async function callGemini(opts: {
-  system: string
-  contents: any[]
-  tools?: any[]
-  json?: boolean
-  maxTokens?: number
-}) {
-  const models = Array.from(new Set([PRIMARY_MODEL, FALLBACK_MODEL]))
-  let lastErr = "Gemini call failed"
-  for (const model of models) {
-    let withThinking = true
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const thinking = withThinking ? thinkingFor(model) : undefined
-      const res = await fetch(GEMINI_BASE + "/" + model + ":generateContent", {
-        method: "POST",
-        signal: AbortSignal.timeout(20000),
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": process.env.GEMINI_API_KEY || "",
+type Attempt = { data?: any; status?: number; error?: string }
+
+async function once(
+  model: string,
+  opts: { system: string; contents: any[]; tools?: any[]; json?: boolean; maxTokens?: number },
+  thinking: Record<string, unknown> | undefined,
+  timeoutMs: number,
+): Promise<Attempt> {
+  try {
+    const res = await fetch(GEMINI_BASE + "/" + model + ":generateContent", {
+      method: "POST",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY || "",
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: opts.system }] },
+        contents: opts.contents,
+        ...(opts.tools ? { tools: opts.tools } : {}),
+        generationConfig: {
+          maxOutputTokens: opts.maxTokens ?? 4096,
+          ...(thinking ? { thinkingConfig: thinking } : {}),
+          ...(opts.json && !opts.tools ? { responseMimeType: "application/json" } : {}),
         },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: opts.system }] },
-          contents: opts.contents,
-          ...(opts.tools ? { tools: opts.tools } : {}),
-          generationConfig: {
-            maxOutputTokens: opts.maxTokens ?? 4096,
-            ...(thinking ? { thinkingConfig: thinking } : {}),
-            ...(opts.json && !opts.tools ? { responseMimeType: "application/json" } : {}),
-          },
-        }),
-      })
-      if (res.ok) return res.json()
-      const body = await res.text()
-      lastErr = "Gemini " + res.status + " (" + model + "): " + body.slice(0, 300)
-      if (res.status === 400 && thinking && /thinking/i.test(body)) {
+      }),
+    })
+    if (res.ok) return { data: await res.json() }
+    const body = await res.text()
+    return { status: res.status, error: "Gemini " + res.status + " (" + model + "): " + body.slice(0, 300) }
+  } catch (e: any) {
+    const timedOut = e?.name === "TimeoutError" || /timeout|abort/i.test(String(e?.message))
+    return { status: 0, error: model + ": " + (timedOut ? "timed out" : String(e?.message || e)) }
+  }
+}
+
+// Tries each model in turn. Timeouts, 404s and server errors move on to the next model.
+async function callGemini(
+  ctx: Ctx,
+  opts: { system: string; contents: any[]; tools?: any[]; json?: boolean; maxTokens?: number },
+) {
+  let lastErr = "Gemini call failed"
+  for (const model of MODELS) {
+    let withThinking = true
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const remaining = ctx.deadline - Date.now()
+      if (remaining < 2500) throw new Error("Ran out of time. Last error: " + lastErr)
+      const thinking = withThinking ? thinkingFor(model) : undefined
+      const r = await once(model, opts, thinking, Math.min(PER_CALL_MS, remaining - 500))
+      if (r.data) return { ...r.data, __model: model }
+      lastErr = r.error || lastErr
+      if (r.status === 400 && thinking && /thinking/i.test(lastErr)) {
         withThinking = false // this model rejected the thinking setting, retry without it
         continue
       }
-      if (res.status === 404) break // model name not available, try the next model
-      if (res.status === 429 || res.status >= 500) {
-        await sleep(3000 * (attempt + 1))
+      if (r.status === 404 || r.status === 0) break // model gone or too slow: next model
+      if (r.status === 429 || (r.status ?? 0) >= 500) {
+        await sleep(800)
         continue
       }
-      throw new Error(lastErr)
+      throw new Error(lastErr) // for example a bad API key: no point trying other models
     }
   }
   throw new Error(lastErr)
@@ -178,9 +212,65 @@ function medians(rows: Row[]) {
   }
 }
 
+// ---------- Fallbacks used when an AI agent is unavailable ----------
+function keywordProfile(input: MatchInput): Profile {
+  const t = input.text.toLowerCase()
+  const weights: Weights = { parks: 5, rec: 5, offleash: 5, schools: 5, lrt: 5 }
+  if (/\bparks?\b|green|trail|pathway|outdoor/.test(t)) weights.parks = 8
+  if (/\brec\b|recreation|gym|pool|fitness|arena/.test(t)) weights.rec = 8
+  if (/school|kids?|child|children|daycare/.test(t)) weights.schools = 8
+  if (/dog|puppy|husky|\bpets?\b/.test(t)) weights.offleash = 8
+  const transit = /transit|train|lrt|\bbus\b|no car/.test(t)
+  if (transit) weights.lrt = 8
+  return {
+    has_dog: /dog|puppy|husky/.test(t),
+    commute_mode: transit ? "transit" : /\bdrive|driving|\bcar\b/.test(t) ? "drive" : "both",
+    has_kids: /kids?|child|children/.test(t),
+    weights,
+    summary: "Based on the details you gave (the AI profile reader was unavailable, so keywords were used).",
+  }
+}
+
+function plainNarration(top3: Scored[], med: ReturnType<typeof medians>): Narration {
+  const n = (count: number, one: string, many: string) => count + " " + (count === 1 ? one : many)
+  return {
+    communities: top3.map((r) => {
+      const farLrt = r.km_to_nearest_lrt !== null && r.km_to_nearest_lrt > med.km_to_nearest_lrt
+      return {
+        community: r.community_name,
+        headline: "Scores " + r.score + " out of 100 for your priorities",
+        why:
+          r.community_name +
+          " scored " +
+          r.score +
+          ". It has " +
+          n(r.park_count, "park", "parks") +
+          ", " +
+          n(r.rec_facility_count, "recreation facility", "recreation facilities") +
+          ", " +
+          n(r.offleash_count, "off-leash area", "off-leash areas") +
+          " and " +
+          n(r.school_count, "school", "schools") +
+          ". City medians are " +
+          med.park_count +
+          " parks, " +
+          med.rec_facility_count +
+          " recreation facilities, " +
+          med.offleash_count +
+          " off-leash areas and " +
+          med.school_count +
+          " schools.",
+        tradeoff: farLrt
+          ? "The nearest LRT station is " + r.km_to_nearest_lrt + " km away (city median " + med.km_to_nearest_lrt + " km)."
+          : "No major trade-offs in this data.",
+      }
+    }),
+  }
+}
+
 // ---------- Agent 1: Profile ----------
-async function profileAgent(input: MatchInput) {
-  const data = await callGemini({
+async function profileAgent(ctx: Ctx, input: MatchInput) {
+  const data = await callGemini(ctx, {
     system:
       "You are the Profile agent for YYC Nest, a tool that matches relocating employees to Calgary communities. " +
       "Read the person's description and return ONLY a JSON object with this shape: " +
@@ -193,21 +283,15 @@ async function profileAgent(input: MatchInput) {
       JSON.stringify({
         description: input.text,
         form: { hasDog: input.hasDog, commute: input.commute, priorities: input.priorities },
-      })
+      }),
     ),
     json: true,
   })
-  return parseJson<{
-    has_dog: boolean
-    commute_mode: "drive" | "transit" | "both"
-    has_kids: boolean
-    weights: Weights
-    summary: string
-  }>(textOf(data))
+  return parseJson<Profile>(textOf(data))
 }
 
 // ---------- Agent 2: Ranking (tool use) ----------
-async function rankingAgent(rows: Row[], profile: any, weights: Weights) {
+async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weights) {
   const tools = [
     {
       functionDeclarations: [
@@ -241,12 +325,12 @@ async function rankingAgent(rows: Row[], profile: any, weights: Weights) {
       JSON.stringify(profile) +
       "\nFinal weights to use: " +
       JSON.stringify(weights) +
-      '\nCall rank_communities once with exactly these weights. Then choose the best 3 communities from the returned top 10. Keep the score order unless the profile clearly justifies a different pick using the data. Reply ONLY with JSON: {"top3":["name","name","name"]}'
+      '\nCall rank_communities once with exactly these weights. Then choose the best 3 communities from the returned top 10. Keep the score order unless the profile clearly justifies a different pick using the data. Reply ONLY with JSON: {"top3":["name","name","name"]}',
   )
   let top10: Scored[] = []
   let toolCalls = 0
   for (let i = 0; i < 3; i++) {
-    const data = await callGemini({
+    const data = await callGemini(ctx, {
       system:
         "You are the Ranking agent for YYC Nest. You must use the rank_communities tool to see real data. Never invent community names.",
       contents,
@@ -259,7 +343,13 @@ async function rankingAgent(rows: Row[], profile: any, weights: Weights) {
       const responses = calls.map((c) => {
         toolCalls++
         top10 = scoreCommunities(rows, weights).slice(0, 10)
-        return { functionResponse: { name: c.functionCall.name, response: { top10 } } }
+        return {
+          functionResponse: {
+            ...(c.functionCall.id ? { id: c.functionCall.id } : {}),
+            name: c.functionCall.name,
+            response: { top10 },
+          },
+        }
       })
       contents.push({ role: "user", parts: responses })
       continue
@@ -279,62 +369,81 @@ async function rankingAgent(rows: Row[], profile: any, weights: Weights) {
     break
   }
   // Branch: agent output was unusable, so fall back to pure score order.
-  const fallback = scoreCommunities(rows, weights).slice(0, 3)
-  return { top3: fallback, toolCalls, fallback: true }
+  return { top3: scoreCommunities(rows, weights).slice(0, 3), toolCalls, fallback: true }
 }
 
 // ---------- Agent 3: Narrator ----------
-async function narratorAgent(profile: any, top3: Scored[], med: any, issues?: any[]) {
-  const data = await callGemini({
+async function narratorAgent(ctx: Ctx, profile: any, top3: Scored[], med: any, issues?: any[]) {
+  const data = await callGemini(ctx, {
     system:
       "You are the Narrator agent for YYC Nest. Voice: friendly, plain, evidence-first. " +
       "Explain why each community fits this person. Use ONLY numbers that appear in the data you are given " +
       "(the community's own metrics, its score, or the city median). Never mention safety, crime, commute times, restaurants, " +
       "prices, or anything not in the data. Never say a community has a feature the data does not show. " +
+      "The tradeoff must be a real weakness for THIS person, for example a factor they care about where the community is below the city median. " +
+      "Being closer or better than the city median is NOT a tradeoff. If there is no real weakness, write exactly: No major trade-offs in this data. " +
+      "When a city median is 0, do not write 'median of 0'. Say that at least half of Calgary communities have none. " +
       "Return ONLY JSON: " +
-      '{"communities":[{"community":"exact name","headline":"max 12 words","why":"2-3 sentences with real numbers","tradeoff":"1 sentence honest limitation based on the data"}]}',
+      '{"communities":[{"community":"exact name","headline":"max 12 words","why":"2-3 sentences with real numbers","tradeoff":"1 sentence"}]}',
     contents: userMsg(
       JSON.stringify({
         profile,
         top3,
         city_median: med,
         fix_these_problems_from_the_verifier: issues || [],
-      })
+      }),
     ),
     json: true,
   })
-  return parseJson<{
-    communities: { community: string; headline: string; why: string; tradeoff: string }[]
-  }>(textOf(data))
+  return parseJson<Narration>(textOf(data))
 }
 
 // ---------- Agent 4: Verifier ----------
-async function verifierAgent(narration: any, top3: Scored[], med: any) {
-  const data = await callGemini({
+async function verifierAgent(ctx: Ctx, narration: any, top3: Scored[], med: any) {
+  const data = await callGemini(ctx, {
     system:
       "You are the Verifier agent for YYC Nest. Check every number and factual claim in the narration against the data rows and city medians. " +
       "A claim fails if a number does not match the data (rounding to the same value is fine), if it states a feature the data does not show, " +
-      "or if it mentions safety, commute time, restaurants, or prices. Return ONLY JSON: " +
+      "or if it mentions safety, commute time, restaurants, or prices. " +
+      "If a city median is 0, the statement that at least half of Calgary communities have none is supported by the data. " +
+      "Return ONLY JSON: " +
       '{"ok":boolean,"issues":[{"community":"name","claim":"the claim","problem":"what is wrong","fix":"what the data actually says"}]}',
     contents: userMsg(JSON.stringify({ narration, rows: top3, city_median: med })),
     json: true,
   })
-  return parseJson<{ ok: boolean; issues: any[] }>(textOf(data))
+  return parseJson<Verdict>(textOf(data))
 }
 
 // ---------- Orchestrator ----------
 async function runMatch(input: MatchInput) {
+  const ctx: Ctx = { deadline: Date.now() + TOTAL_BUDGET_MS }
   const trace: TraceStep[] = []
   const branches: string[] = []
-  const timed = async <T,>(agent: string, fn: () => Promise<T>, detail?: (r: T) => string) => {
+
+  // Runs one step. A failure never stops the match: the caller picks a fallback.
+  const step = async <T,>(
+    agent: string,
+    fn: () => Promise<T>,
+    detail?: (r: T) => string,
+  ): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {
     const t = Date.now()
-    const r = await fn()
-    trace.push({ agent, status: "done", ms: Date.now() - t, detail: detail?.(r) })
-    return r
+    try {
+      const value = await fn()
+      trace.push({ agent, status: "done", ms: Date.now() - t, detail: detail?.(value) })
+      return { ok: true, value }
+    } catch (e: any) {
+      const error = String(e?.message || e).slice(0, 160)
+      trace.push({ agent, status: "fallback", ms: Date.now() - t, detail: error })
+      return { ok: false, error }
+    }
   }
 
-  const rows = await timed("Data", loadMetrics, (r) => r.length + " communities loaded")
-  const profile = await timed("Profile", () => profileAgent(input), (p) => p.summary)
+  const rows = await loadMetrics()
+  trace.push({ agent: "Data", status: "done", ms: 0, detail: rows.length + " communities loaded" })
+
+  const p = await step("Profile", () => profileAgent(ctx, input), (r) => r.summary)
+  const profile: Profile = p.ok ? p.value : keywordProfile(input)
+  if (!p.ok) branches.push("E: Profile agent unavailable, used your form answers and keywords instead")
 
   // Merge form inputs over the AI's reading of the text.
   const hasDog = input.hasDog ?? profile.has_dog
@@ -343,7 +452,6 @@ async function runMatch(input: MatchInput) {
   for (const k of Object.keys(w) as (keyof Weights)[]) {
     w[k] = clamp(input.priorities?.[k] ?? profile.weights?.[k], 0, 10, 5)
   }
-
   // Branch A: dog owners care a lot about off-leash areas.
   if (hasDog) {
     w.offleash = Math.min(10, Math.max(w.offleash + 3, 7))
@@ -359,33 +467,58 @@ async function runMatch(input: MatchInput) {
   }
 
   const med = medians(rows)
-  const ranked = await timed(
+  const profileForRanking = { ...profile, has_dog: hasDog, commute_mode: commute }
+  const rk = await step(
     "Ranking",
-    () => rankingAgent(rows, { ...profile, has_dog: hasDog, commute_mode: commute }, w),
-    (r) => r.toolCalls + " tool call(s)" + (r.fallback ? ", used score-order fallback" : "")
+    () => rankingAgent(ctx, rows, profileForRanking, w),
+    (r) => r.toolCalls + " tool call(s)" + (r.fallback ? ", used score-order fallback" : ""),
   )
+  // Branch C: ranking agent failed or gave unusable output, so use pure score order.
+  const ranked = rk.ok ? rk.value : { top3: scoreCommunities(rows, w).slice(0, 3), toolCalls: 0, fallback: true }
   if (ranked.fallback) branches.push("C: ranking agent output unusable, fell back to score order")
   const top3 = ranked.top3
 
   const profileForNarration = { ...profile, has_dog: hasDog, commute_mode: commute, weights: w }
-  let narration = await timed("Narrator", () => narratorAgent(profileForNarration, top3, med))
-  let verdict = await timed("Verifier", () => verifierAgent(narration, top3, med), (v) =>
-    v.ok ? "all claims verified" : v.issues.length + " issue(s) found"
-  )
+  const nr = await step("Narrator", () => narratorAgent(ctx, profileForNarration, top3, med))
+  let narration: Narration = nr.ok ? nr.value : plainNarration(top3, med)
+  let verdict: Verdict
+  let verifierRan = false
 
-  // Branch D: verifier found problems, so the narrator rewrites once and it is re-checked.
-  if (!verdict.ok) {
-    branches.push("D: verifier flagged " + verdict.issues.length + " issue(s), narration rewritten")
-    narration = await timed("Narrator (revision)", () =>
-      narratorAgent(profileForNarration, top3, med, verdict.issues)
+  if (!nr.ok) {
+    // Branch F: no AI narration, so the explanations are written directly from the data.
+    branches.push("F: Narrator agent unavailable, explanations written directly from the data")
+    verdict = { ok: false, issues: ["The AI explanations were unavailable, so these were generated directly from City data."] }
+  } else {
+    const vr = await step("Verifier", () => verifierAgent(ctx, narration, top3, med), (v) =>
+      v.ok ? "all claims verified" : (v.issues?.length ?? 0) + " issue(s) found",
     )
-    verdict = await timed("Verifier (recheck)", () => verifierAgent(narration, top3, med), (v) =>
-      v.ok ? "all claims verified" : v.issues.length + " issue(s) remain"
-    )
+    if (vr.ok) {
+      verifierRan = true
+      verdict = vr.value
+    } else {
+      // Branch G: verifier unavailable, so say plainly that the check did not run.
+      branches.push("G: Verifier agent unavailable, numbers were not independently checked")
+      verdict = { ok: false, issues: ["The Verifier agent was unavailable, so these numbers were not independently checked."] }
+    }
   }
 
+  // Branch D: verifier found problems, so the narrator rewrites once and it is re-checked.
+  if (verifierRan && !verdict.ok) {
+    branches.push("D: verifier flagged " + (verdict.issues?.length ?? 0) + " issue(s), narration rewritten")
+    const rev = await step("Narrator (revision)", () => narratorAgent(ctx, profileForNarration, top3, med, verdict.issues))
+    if (rev.ok) {
+      narration = rev.value
+      const re = await step("Verifier (recheck)", () => verifierAgent(ctx, narration, top3, med), (v) =>
+        v.ok ? "all claims verified" : (v.issues?.length ?? 0) + " issue(s) remain",
+      )
+      if (re.ok) verdict = re.value
+    }
+  }
+
+  const list = Array.isArray(narration?.communities) ? narration.communities : []
   const results = top3.map((r, i) => {
-    const n = narration.communities.find((c) => c.community === r.community_name) || narration.communities[i]
+    const n = list.find((c) => c.community === r.community_name) || list[i]
+    const fb = plainNarration([r], med).communities[0]
     return {
       rank: i + 1,
       community: r.community_name,
@@ -397,9 +530,9 @@ async function runMatch(input: MatchInput) {
         schools: r.school_count,
         km_to_nearest_lrt: r.km_to_nearest_lrt === null ? null : Math.round(r.km_to_nearest_lrt * 100) / 100,
       },
-      headline: n?.headline,
-      why: n?.why,
-      tradeoff: n?.tradeoff,
+      headline: n?.headline || fb.headline,
+      why: n?.why || fb.why,
+      tradeoff: n?.tradeoff || fb.tradeoff,
     }
   })
 
@@ -411,7 +544,7 @@ async function runMatch(input: MatchInput) {
     city_median: med,
     results,
     verified: verdict.ok,
-    verifier_issues: verdict.ok ? [] : verdict.issues,
+    verifier_issues: verdict.ok ? [] : (verdict.issues || []).map(issueText),
     data_limits: DATA_LIMITS,
     trace,
   }
@@ -424,10 +557,18 @@ function missingEnv() {
 
 export async function POST(req: Request) {
   try {
+    // Only signed-in users can spend AI quota.
+    const supabase = await createClient()
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ ok: false, error: "Please log in to run a match." }, { status: 401 })
+    }
     const m = missingEnv()
     if (m) return NextResponse.json({ ok: false, error: m }, { status: 500 })
-    const body = (await req.json()) as MatchInput
-    if (!body.text || typeof body.text !== "string" || body.text.length > 2000) {
+    const body = (await req.json().catch(() => null)) as MatchInput | null
+    if (!body || !body.text || typeof body.text !== "string" || body.text.length > 2000) {
       return NextResponse.json({ ok: false, error: "text is required (max 2000 characters)" }, { status: 400 })
     }
     return NextResponse.json(await runMatch(body))
@@ -436,9 +577,9 @@ export async function POST(req: Request) {
   }
 }
 
-// Temporary browser-test route, protected by INGEST_SECRET. Remove once the UI is connected (step 4).
-// Example: /api/match?secret=...&q=moving with a husky, I drive&dog=1&commute=drive
+// Temporary browser-test route, protected by INGEST_SECRET. DELETE this whole function before submission.
 // Speed test: /api/match?secret=...&ping=1
+// Full run:   /api/match?secret=...&q=moving with a husky, I drive&dog=1&commute=drive
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url)
@@ -449,12 +590,11 @@ export async function GET(req: Request) {
     if (m) return NextResponse.json({ ok: false, error: m }, { status: 500 })
     if (url.searchParams.get("ping") === "1") {
       const t = Date.now()
-      const data = await callGemini({
-        system: "Reply with the single word ok.",
-        contents: userMsg("ping"),
-        maxTokens: 512,
-      })
-      return NextResponse.json({ ok: true, ms: Date.now() - t, model: PRIMARY_MODEL, reply: textOf(data) })
+      const data = await callGemini(
+        { deadline: Date.now() + 30000 },
+        { system: "Reply with the single word ok.", contents: userMsg("ping"), maxTokens: 512 },
+      )
+      return NextResponse.json({ ok: true, ms: Date.now() - t, model: data.__model, reply: textOf(data) })
     }
     const commute = url.searchParams.get("commute") as MatchInput["commute"] | null
     const dog = url.searchParams.get("dog")
@@ -463,7 +603,7 @@ export async function GET(req: Request) {
         text: url.searchParams.get("q") || "I want parks and a rec centre",
         hasDog: dog === null ? undefined : dog === "1",
         commute: commute || undefined,
-      })
+      }),
     )
   } catch (e: any) {
     return NextResponse.json({ ok: false, error: String(e?.message || e) }, { status: 500 })
