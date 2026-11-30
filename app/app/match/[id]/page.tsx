@@ -26,7 +26,17 @@ export default function MatchResultsPage() {
   const [report, setReport] = useState<SavedReport | null | undefined>(undefined)
 
   useEffect(() => {
-    setReport(getReport(params.id) ?? null)
+    let cancelled = false
+    getReport(params.id)
+      .then((r) => {
+        if (!cancelled) setReport(r ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setReport(null)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [params.id])
 
   if (report === undefined) {
@@ -37,7 +47,7 @@ export default function MatchResultsPage() {
     return (
       <div className="mx-auto flex max-w-md flex-col items-center gap-4 py-16 text-center">
         <h1 className="text-xl font-semibold">We couldn&apos;t find that report</h1>
-        <p className="text-muted-foreground">It may have been saved on a different device or browser.</p>
+        <p className="text-muted-foreground">It may have been deleted, or it belongs to a different account.</p>
         <Button render={<Link href="/app/new" />} nativeButton={false}>Start a new match</Button>
       </div>
     )
