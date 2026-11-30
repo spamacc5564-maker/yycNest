@@ -13,12 +13,14 @@ export default function MyMatchesPage() {
   const [reports, setReports] = useState<SavedReport[] | null>(null)
 
   useEffect(() => {
-    setReports(loadReports())
+    loadReports()
+      .then(setReports)
+      .catch(() => setReports([]))
   }, [])
 
-  function remove(id: string) {
-    deleteReport(id)
-    setReports(loadReports())
+  async function remove(id: string) {
+    await deleteReport(id)
+    setReports(await loadReports())
   }
 
   if (reports === null) return <p className="text-muted-foreground">Loading…</p>
