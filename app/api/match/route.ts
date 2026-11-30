@@ -7,9 +7,22 @@ export const maxDuration = 60
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 // Models are tried in this order. If GEMINI_MODEL is set in Vercel it goes first.
+// gemini-3.8-flash has had capacity problems (timeouts and 503s), so it is the last resort.
+// The Flash-Lite model is the fastest and is plenty for our short formatting and checking tasks.
 const MODELS = Array.from(
-  new Set([process.env.GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.6-flash"].filter(Boolean) as string[]),
+  new Set(
+    [
+      process.env.GEMINI_MODEL,
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3.6-flash",
+      "gemini-3.8-flash",
+    ].filter(Boolean) as string[],
+  ),
 )
+// A model that just failed is skipped for two minutes, so one slow model cannot eat the whole time budget.
+const cooldownUntil = new Map<string, number>()
+const COOLDOWN_MS = 120000
 const PER_CALL_MS = 12000 // one attempt on one model
 const TOTAL_BUDGET_MS = 50000 // whole match, so we always answer before Vercel's 60 s limit
 
@@ -126,29 +139,36 @@ async function callGemini(
   ctx: Ctx,
   opts: { system: string; contents: any[]; tools?: any[]; json?: boolean; maxTokens?: number },
 ) {
-  let lastErr = "Gemini call failed"
-  for (const model of MODELS) {
+  const errors: string[] = []
+  const now = Date.now()
+  const ready = MODELS.filter((m) => (cooldownUntil.get(m) ?? 0) < now)
+  const order = ready.length ? ready : MODELS
+  for (const model of order) {
     let withThinking = true
     for (let attempt = 0; attempt < 2; attempt++) {
       const remaining = ctx.deadline - Date.now()
-      if (remaining < 2500) throw new Error("Ran out of time. Last error: " + lastErr)
+      if (remaining < 2500) throw new Error("Ran out of time. " + errors.join(" | "))
       const thinking = withThinking ? thinkingFor(model) : undefined
       const r = await once(model, opts, thinking, Math.min(PER_CALL_MS, remaining - 500))
       if (r.data) return { ...r.data, __model: model }
-      lastErr = r.error || lastErr
-      if (r.status === 400 && thinking && /thinking/i.test(lastErr)) {
+      const err = r.error || model + ": failed"
+      errors.push(err)
+      if (r.status === 400 && /api key/i.test(err)) throw new Error(err) // bad key: other models will fail too
+      if (r.status === 400 && thinking && /thinking/i.test(err)) {
         withThinking = false // this model rejected the thinking setting, retry without it
         continue
       }
+      if (r.status === 400) break // this model can't handle the request: try the next one
+      cooldownUntil.set(model, Date.now() + COOLDOWN_MS)
       if (r.status === 404 || r.status === 0) break // model gone or too slow: next model
       if (r.status === 429 || (r.status ?? 0) >= 500) {
         await sleep(800)
         continue
       }
-      throw new Error(lastErr) // for example a bad API key: no point trying other models
+      throw new Error(err) // any other error: stop
     }
   }
-  throw new Error(lastErr)
+  throw new Error(errors.join(" | ") || "Gemini call failed")
 }
 
 const userMsg = (text: string) => [{ role: "user", parts: [{ text }] }]
