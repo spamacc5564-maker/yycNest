@@ -29,10 +29,14 @@ const URLS = {
 };
 
 // Distance-to-nearest measures built from the Community Services dataset (x34e-bcjz).
+// Each key needs columns km_to_nearest_<key> and nearest_<key>_name in Supabase.
 // "types" must match the dataset's `type` values exactly (case ignored).
-// To add hospitals later, add: { key: "health", types: ["Hospital", "PHS Clinic"] }
-// plus the columns km_to_nearest_health and nearest_health_name in Supabase.
-const MEASURES = [{ key: "library", types: ["Library"] }];
+const MEASURES = [
+  { key: "attraction", types: ["Attraction"] },
+  { key: "hospital", types: ["Hospital"] },
+  { key: "community_centre", types: ["Community Centre"] },
+  { key: "library", types: ["Library"] },
+];
 
 type Ring = number[][];
 type Poly = Ring[]; // [outer, ...holes]
