@@ -12,6 +12,9 @@ export interface MatchMetrics {
   off_leash_areas: number
   schools: number
   km_to_nearest_lrt: number
+  // Added with the libraries dataset. Older saved reports will not have them.
+  km_to_nearest_library?: number | null
+  nearest_library_name?: string | null
 }
 
 export interface MatchResult {
@@ -49,6 +52,7 @@ export interface MatchResponse {
     offleash_count: number
     school_count: number
     km_to_nearest_lrt: number
+    km_to_nearest_library?: number
   }
   results: MatchResult[]
   verified: boolean
