@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { BadgeCheck, Dog, Dumbbell, GraduationCap, Info, TrainFront, Trees, TriangleAlert, type LucideIcon } from "lucide-react"
+import { BadgeCheck, Dog, Dumbbell, GraduationCap, Library, Info, TrainFront, Trees, TriangleAlert, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -12,12 +12,23 @@ import { formatDate, getReport, type MatchResponse, type MatchResult, type Saved
 type Median = MatchResponse["city_median"]
 
 function facts(r: MatchResult, m: Median): { icon: LucideIcon; label: string; median: string }[] {
+  const libraryRow =
+    r.metrics.km_to_nearest_library != null
+      ? [
+          {
+            icon: Library,
+            label: `${r.metrics.km_to_nearest_library} km to ${r.metrics.nearest_library_name || "the nearest library"}`,
+            median: m.km_to_nearest_library != null ? `City median ${m.km_to_nearest_library} km` : "",
+          },
+        ]
+      : []
   return [
     { icon: Trees, label: `${r.metrics.parks} parks`, median: `City median ${m.park_count}` },
     { icon: Dumbbell, label: `${r.metrics.recreation_facilities} rec ${r.metrics.recreation_facilities === 1 ? "facility" : "facilities"}`, median: `City median ${m.rec_facility_count}` },
     { icon: Dog, label: `${r.metrics.off_leash_areas} off-leash ${r.metrics.off_leash_areas === 1 ? "area" : "areas"}`, median: `City median ${m.offleash_count}` },
     { icon: GraduationCap, label: `${r.metrics.schools} ${r.metrics.schools === 1 ? "school" : "schools"}`, median: `City median ${m.school_count}` },
     { icon: TrainFront, label: `${r.metrics.km_to_nearest_lrt} km to LRT`, median: `City median ${m.km_to_nearest_lrt} km` },
+    ...libraryRow,
   ]
 }
 
