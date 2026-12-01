@@ -27,7 +27,7 @@ const PER_CALL_MS = 12000 // one attempt on one model
 const TOTAL_BUDGET_MS = 50000 // whole match, so we always answer before Vercel's 60 s limit
 
 // ---------- Types ----------
-type Weights = { parks: number; rec: number; offleash: number; schools: number; lrt: number }
+type Weights = { parks: number; rec: number; offleash: number; schools: number; lrt: number; library: number }
 type Row = {
   community_name: string
   park_count: number
@@ -35,6 +35,8 @@ type Row = {
   offleash_count: number
   school_count: number
   km_to_nearest_lrt: number | null
+  km_to_nearest_library: number | null
+  nearest_library_name: string | null
 }
 type Scored = Row & { score: number }
 type MatchInput = {
@@ -58,7 +60,7 @@ type TraceStep = { agent: string; status: string; ms: number; detail?: string }
 type Ctx = { deadline: number }
 
 const DATA_LIMITS =
-  "This tool uses City of Calgary open data on parks, recreation facilities, off-leash areas, schools and LRT access. It does not cover safety, commute time, restaurants, or housing prices."
+  "This tool uses City of Calgary open data on parks, recreation facilities, off-leash areas, schools, LRT access and public libraries. It does not cover safety, commute time, restaurants, housing prices, or hospitals and clinics (yet)."
 
 // ---------- Helpers ----------
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -204,7 +206,8 @@ function scoreCommunities(rows: Row[], w: Weights): Scored[] {
   const off = col((r) => r.offleash_count)
   const sch = col((r) => r.school_count)
   const lrt = col((r) => r.km_to_nearest_lrt ?? 999)
-  const total = w.parks + w.rec + w.offleash + w.schools + w.lrt || 1
+  const lib = col((r) => r.km_to_nearest_library ?? 999)
+  const total = w.parks + w.rec + w.offleash + w.schools + w.lrt + w.library || 1
   return rows
     .map((r) => {
       const s =
@@ -212,7 +215,8 @@ function scoreCommunities(rows: Row[], w: Weights): Scored[] {
         w.rec * percentile(rec, r.rec_facility_count) +
         w.offleash * percentile(off, r.offleash_count) +
         w.schools * percentile(sch, r.school_count) +
-        w.lrt * (1 - percentile(lrt, r.km_to_nearest_lrt ?? 999))
+        w.lrt * (1 - percentile(lrt, r.km_to_nearest_lrt ?? 999)) +
+        w.library * (1 - percentile(lib, r.km_to_nearest_library ?? 999))
       return { ...r, score: Math.round((s / total) * 1000) / 10 }
     })
     .sort((a, b) => b.score - a.score)
@@ -229,13 +233,15 @@ function medians(rows: Row[]) {
     offleash_count: med((r) => r.offleash_count),
     school_count: med((r) => r.school_count),
     km_to_nearest_lrt: Math.round(med((r) => r.km_to_nearest_lrt ?? 0) * 100) / 100,
+    km_to_nearest_library: Math.round(med((r) => r.km_to_nearest_library ?? 0) * 100) / 100,
   }
 }
 
 // ---------- Fallbacks used when an AI agent is unavailable ----------
 function keywordProfile(input: MatchInput): Profile {
   const t = input.text.toLowerCase()
-  const weights: Weights = { parks: 5, rec: 5, offleash: 5, schools: 5, lrt: 5 }
+  const weights: Weights = { parks: 5, rec: 5, offleash: 5, schools: 5, lrt: 5, library: 5 }
+  if (/librar|\bbooks?\b|reading|study|students?/.test(t)) weights.library = 8
   if (/\bparks?\b|green|trail|pathway|outdoor/.test(t)) weights.parks = 8
   if (/\brec\b|recreation|gym|pool|fitness|arena/.test(t)) weights.rec = 8
   if (/school|kids?|child|children|daycare/.test(t)) weights.schools = 8
@@ -256,6 +262,15 @@ function plainNarration(top3: Scored[], med: ReturnType<typeof medians>): Narrat
   return {
     communities: top3.map((r) => {
       const farLrt = r.km_to_nearest_lrt !== null && r.km_to_nearest_lrt > med.km_to_nearest_lrt
+      const farLibrary = r.km_to_nearest_library != null && r.km_to_nearest_library > med.km_to_nearest_library
+      const libraryText =
+        r.km_to_nearest_library != null
+          ? " The nearest library is " +
+            r.km_to_nearest_library +
+            " km away" +
+            (r.nearest_library_name ? " (" + r.nearest_library_name + ")" : "") +
+            "."
+          : ""
       return {
         community: r.community_name,
         headline: "Scores " + r.score + " out of 100 for your priorities",
@@ -279,10 +294,13 @@ function plainNarration(top3: Scored[], med: ReturnType<typeof medians>): Narrat
           med.offleash_count +
           " off-leash areas and " +
           med.school_count +
-          " schools.",
+          " schools." +
+          libraryText,
         tradeoff: farLrt
           ? "The nearest LRT station is " + r.km_to_nearest_lrt + " km away (city median " + med.km_to_nearest_lrt + " km)."
-          : "No major trade-offs in this data.",
+          : farLibrary
+            ? "The nearest library is " + r.km_to_nearest_library + " km away (city median " + med.km_to_nearest_library + " km)."
+            : "No major trade-offs in this data.",
       }
     }),
   }
@@ -295,9 +313,9 @@ async function profileAgent(ctx: Ctx, input: MatchInput) {
       "You are the Profile agent for YYC Nest, a tool that matches relocating employees to Calgary communities. " +
       "Read the person's description and return ONLY a JSON object with this shape: " +
       '{"has_dog":boolean,"commute_mode":"drive"|"transit"|"both","has_kids":boolean,' +
-      '"weights":{"parks":0-10,"rec":0-10,"offleash":0-10,"schools":0-10,"lrt":0-10},' +
+      '"weights":{"parks":0-10,"rec":0-10,"offleash":0-10,"schools":0-10,"lrt":0-10,"library":0-10},' +
       '"summary":"one plain sentence describing what this person wants"}. ' +
-      "Weights express how much each measurable factor matters to them (parks, recreation facilities, off-leash dog areas, schools, LRT access). " +
+      "Weights express how much each measurable factor matters to them (parks, recreation facilities, off-leash dog areas, schools, LRT access, and library = being close to a public library branch). " +
       "Use 5 for a factor they did not mention. Do not invent facts they did not state.",
     contents: userMsg(
       JSON.stringify({
@@ -330,8 +348,9 @@ async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weight
                   offleash: { type: "NUMBER" },
                   schools: { type: "NUMBER" },
                   lrt: { type: "NUMBER" },
+                  library: { type: "NUMBER" },
                 },
-                required: ["parks", "rec", "offleash", "schools", "lrt"],
+                required: ["parks", "rec", "offleash", "schools", "lrt", "library"],
               },
             },
             required: ["weights"],
@@ -403,6 +422,7 @@ async function narratorAgent(ctx: Ctx, profile: any, top3: Scored[], med: any, i
       "The tradeoff must be a real weakness for THIS person, for example a factor they care about where the community is below the city median. " +
       "Being closer or better than the city median is NOT a tradeoff. If there is no real weakness, write exactly: No major trade-offs in this data. " +
       "When a city median is 0, do not write 'median of 0'. Say that at least half of Calgary communities have none. " +
+      "Library access is the straight-line distance in km from the community's centre to the nearest public library branch (the branch name is in the data). Never claim anything about a library's hours, services or collections. " +
       "Return ONLY JSON: " +
       '{"communities":[{"community":"exact name","headline":"max 12 words","why":"2-3 sentences with real numbers","tradeoff":"1 sentence"}]}',
     contents: userMsg(
@@ -426,6 +446,7 @@ async function verifierAgent(ctx: Ctx, narration: any, top3: Scored[], med: any)
       "A claim fails if a number does not match the data (rounding to the same value is fine), if it states a feature the data does not show, " +
       "or if it mentions safety, commute time, restaurants, or prices. " +
       "If a city median is 0, the statement that at least half of Calgary communities have none is supported by the data. " +
+      "Library distance is to the nearest public library branch only; flag any claim about a library's hours, services or collections, and any claim about hospitals or clinics. " +
       "Return ONLY JSON: " +
       '{"ok":boolean,"issues":[{"community":"name","claim":"the claim","problem":"what is wrong","fix":"what the data actually says"}]}',
     contents: userMsg(JSON.stringify({ narration, rows: top3, city_median: med })),
@@ -468,7 +489,7 @@ async function runMatch(input: MatchInput) {
   // Merge form inputs over the AI's reading of the text.
   const hasDog = input.hasDog ?? profile.has_dog
   const commute = input.commute ?? profile.commute_mode
-  const w: Weights = { parks: 5, rec: 5, offleash: 5, schools: 5, lrt: 5 }
+  const w: Weights = { parks: 5, rec: 5, offleash: 5, schools: 5, lrt: 5, library: 5 }
   for (const k of Object.keys(w) as (keyof Weights)[]) {
     w[k] = clamp(input.priorities?.[k] ?? profile.weights?.[k], 0, 10, 5)
   }
@@ -549,6 +570,8 @@ async function runMatch(input: MatchInput) {
         off_leash_areas: r.offleash_count,
         schools: r.school_count,
         km_to_nearest_lrt: r.km_to_nearest_lrt === null ? null : Math.round(r.km_to_nearest_lrt * 100) / 100,
+        km_to_nearest_library: r.km_to_nearest_library == null ? null : Math.round(r.km_to_nearest_library * 100) / 100,
+        nearest_library_name: r.nearest_library_name ?? null,
       },
       headline: n?.headline || fb.headline,
       why: n?.why || fb.why,
