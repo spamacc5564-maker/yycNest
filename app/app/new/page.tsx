@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { useRouter } from "next/navigation"
-import { Car, CheckCircle2, Circle, Dog, Dumbbell, GraduationCap, TrainFront, Trees, TriangleAlert } from "lucide-react"
+import { Car, CheckCircle2, Circle, Dog, Dumbbell, GraduationCap, Library, TrainFront, Trees, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
@@ -22,6 +22,7 @@ const PRIORITIES = [
   { key: "parks", label: "Parks and green space", icon: Trees },
   { key: "recreation", label: "Recreation facilities", icon: Dumbbell },
   { key: "schools", label: "Schools", icon: GraduationCap },
+  { key: "library", label: "Libraries nearby", icon: Library },
 ] as const
 
 const STEPS = [
@@ -245,7 +246,7 @@ export default function NewMatchPage() {
             Find my communities
           </Button>
           <p className="text-xs text-muted-foreground">
-            We use parks, recreation, off-leash areas, schools and LRT access. We do not cover safety, commute time, restaurants or housing prices.
+            We use parks, recreation, off-leash areas, schools, LRT access and public libraries. We do not cover safety, commute time, restaurants, hospitals or housing prices.
           </p>
         </div>
       </form>
