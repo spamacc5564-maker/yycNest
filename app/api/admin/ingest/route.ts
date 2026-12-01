@@ -3,7 +3,7 @@
  * Path in repo: app/api/admin/ingest/route.ts
  *
  * Visit  https://YOUR-SITE.vercel.app/api/admin/ingest?secret=YOUR_INGEST_SECRET
- * It downloads the 6 City of Calgary datasets, counts things per community,
+ * It downloads 7 City of Calgary datasets (the 7th is Community Services, which holds libraries, hospitals and clinics), counts things per community,
  * and upserts one row per community into Supabase `community_metrics`.
  *
  * No extra npm packages needed (uses fetch + plain math).
@@ -25,7 +25,14 @@ const URLS = {
   parks: "https://data.calgary.ca/resource/g9tt-m7s3.geojson?$limit=50000",
   lrt: "https://data.calgary.ca/resource/2axz-xm4q.geojson?$limit=5000",
   schools: "https://data.calgary.ca/resource/fd9t-tdn2.geojson?$limit=5000",
+  services: "https://data.calgary.ca/resource/x34e-bcjz.geojson?$limit=5000",
 };
+
+// Distance-to-nearest measures built from the Community Services dataset (x34e-bcjz).
+// "types" must match the dataset's `type` values exactly (case ignored).
+// To add hospitals later, add: { key: "health", types: ["Hospital", "PHS Clinic"] }
+// plus the columns km_to_nearest_health and nearest_health_name in Supabase.
+const MEASURES = [{ key: "library", types: ["Library"] }];
 
 type Ring = number[][];
 type Poly = Ring[]; // [outer, ...holes]
@@ -148,7 +155,7 @@ export async function GET(req: Request) {
       authHeaders.Authorization = `Bearer ${serviceKey}`;
     }
 
-    const [communities, recreation, offleash, parks, lrt, schools] =
+    const [communities, recreation, offleash, parks, lrt, schools, services] =
       await Promise.all(Object.values(URLS).map(getJson));
 
     // 1. Residential communities
@@ -164,6 +171,7 @@ export async function GET(req: Request) {
       offleash: number;
       schools: number;
       lrtKm: number | null;
+      near: Record<string, { km: number; name: string }>;
     };
     const comms = new Map<string, Comm>();
     for (const f of communities.features) {
@@ -184,6 +192,7 @@ export async function GET(req: Request) {
         offleash: 0,
         schools: 0,
         lrtKm: null,
+        near: {},
       });
     }
 
@@ -244,11 +253,49 @@ export async function GET(req: Request) {
       c.lrtKm = Math.round(best * 100) / 100;
     }
 
-    // 7. Build rows (dedupe by name since name is the primary key)
+    // 7. Community Services: distance from each community's centre to the nearest facility of each kind.
+    const facilityCounts: Record<string, number> = {};
+    for (const m of MEASURES) {
+      const wanted = m.types.map((t) => t.toLowerCase());
+      const facilities: { name: string; lng: number; lat: number }[] = [];
+      for (const f of services.features) {
+        const type = String(f.properties?.type ?? "").trim().toLowerCase();
+        const name = String(f.properties?.name ?? "").trim();
+        const co = f.geometry?.coordinates;
+        if (!wanted.includes(type) || !name || !Array.isArray(co)) continue;
+        facilities.push({ name, lng: Number(co[0]), lat: Number(co[1]) });
+      }
+      facilityCounts[m.key] = facilities.length;
+      if (facilities.length === 0) {
+        throw new Error(
+          "No '" + m.types.join(", ") + "' records found in the Community Services dataset. First feature: " +
+            JSON.stringify(services.features?.[0] ?? null).slice(0, 400)
+        );
+      }
+      for (const c of comms.values()) {
+        let best = Infinity;
+        let bestName = "";
+        for (const f of facilities) {
+          const d = haversineKm(c.lng, c.lat, f.lng, f.lat);
+          if (d < best) {
+            best = d;
+            bestName = f.name;
+          }
+        }
+        c.near[m.key] = { km: Math.round(best * 100) / 100, name: bestName };
+      }
+    }
+
+    // 8. Build rows (dedupe by name since name is the primary key)
     const now = new Date().toISOString();
     const rowsByName = new Map<string, any>();
     for (const c of comms.values()) {
       const prev = rowsByName.get(c.name);
+      const nearCols: Record<string, any> = {};
+      for (const m of MEASURES) {
+        nearCols["km_to_nearest_" + m.key] = c.near[m.key]?.km ?? null;
+        nearCols["nearest_" + m.key + "_name"] = c.near[m.key]?.name ?? null;
+      }
       rowsByName.set(c.name, {
         community_name: c.name,
         park_count: (prev?.park_count ?? 0) + c.parks,
@@ -256,6 +303,7 @@ export async function GET(req: Request) {
         offleash_count: (prev?.offleash_count ?? 0) + c.offleash,
         school_count: (prev?.school_count ?? 0) + c.schools,
         km_to_nearest_lrt: c.lrtKm,
+        ...nearCols,
         centroid_lat: c.lat,
         centroid_lng: c.lng,
         updated_at: now,
@@ -263,7 +311,7 @@ export async function GET(req: Request) {
     }
     const rows = [...rowsByName.values()];
 
-    // 8. Upsert into Supabase through its REST API (no SDK needed)
+    // 9. Upsert into Supabase through its REST API (no SDK needed)
     for (let i = 0; i < rows.length; i += 100) {
       const res = await fetch(
         `${supaUrl}/rest/v1/community_metrics?on_conflict=community_name`,
@@ -286,6 +334,7 @@ export async function GET(req: Request) {
       ok: true,
       communities: rows.length,
       lrt_stations: stations.size,
+      facility_counts: facilityCounts,
       sample: rows.slice(0, 3),
     });
   } catch (e: any) {
