@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { BadgeCheck, Dog, Dumbbell, GraduationCap, Library, Info, TrainFront, Trees, TriangleAlert, type LucideIcon } from "lucide-react"
+import { BadgeCheck, Dog, Dumbbell, GraduationCap, HeartPulse, Info, Landmark, Library, TrainFront, Trees, TriangleAlert, Users, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -11,24 +11,28 @@ import { formatDate, getReport, type MatchResponse, type MatchResult, type Saved
 
 type Median = MatchResponse["city_median"]
 
-function facts(r: MatchResult, m: Median): { icon: LucideIcon; label: string; median: string }[] {
-  const libraryRow =
-    r.metrics.km_to_nearest_library != null
-      ? [
-          {
-            icon: Library,
-            label: `${r.metrics.km_to_nearest_library} km to ${r.metrics.nearest_library_name || "the nearest library"}`,
-            median: m.km_to_nearest_library != null ? `City median ${m.km_to_nearest_library} km` : "",
-          },
-        ]
-      : []
+// Distance rows only appear for the facility types this person said matter (weight 7 or more).
+const FACILITY_ROWS: { key: string; icon: LucideIcon; fallback: string }[] = [
+  { key: "attraction", icon: Landmark, fallback: "the nearest attraction" },
+  { key: "hospital", icon: HeartPulse, fallback: "the nearest hospital" },
+  { key: "community_centre", icon: Users, fallback: "the nearest community centre" },
+  { key: "library", icon: Library, fallback: "the nearest library" },
+]
+
+function facts(r: MatchResult, m: Median, weights?: Record<string, number>): { icon: LucideIcon; label: string; median: string }[] {
+  const nearestRows = FACILITY_ROWS.filter((f) => (weights?.[f.key] ?? 0) >= 7).flatMap((f) => {
+    const n = r.metrics.nearest?.[f.key]
+    if (!n || n.km == null) return []
+    const med = m["km_to_nearest_" + f.key]
+    return [{ icon: f.icon, label: `${n.km} km to ${n.name || f.fallback}`, median: med != null ? `City median ${med} km` : "" }]
+  })
   return [
     { icon: Trees, label: `${r.metrics.parks} parks`, median: `City median ${m.park_count}` },
     { icon: Dumbbell, label: `${r.metrics.recreation_facilities} rec ${r.metrics.recreation_facilities === 1 ? "facility" : "facilities"}`, median: `City median ${m.rec_facility_count}` },
     { icon: Dog, label: `${r.metrics.off_leash_areas} off-leash ${r.metrics.off_leash_areas === 1 ? "area" : "areas"}`, median: `City median ${m.offleash_count}` },
     { icon: GraduationCap, label: `${r.metrics.schools} ${r.metrics.schools === 1 ? "school" : "schools"}`, median: `City median ${m.school_count}` },
     { icon: TrainFront, label: `${r.metrics.km_to_nearest_lrt} km to LRT`, median: `City median ${m.km_to_nearest_lrt} km` },
-    ...libraryRow,
+    ...nearestRows,
   ]
 }
 
@@ -126,7 +130,7 @@ export default function MatchResultsPage() {
                 </span>
                 <p className="text-sm text-pretty">{r.why}</p>
                 <ul className="flex flex-col gap-2" aria-label="Real numbers">
-                  {facts(r, response.city_median).map((f) => (
+                  {facts(r, response.city_median, response.weights).map((f) => (
                     <li key={f.label} className="flex items-center justify-between gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
                       <span className="flex items-center gap-2">
                         <f.icon className="size-4 text-success" aria-hidden="true" />
