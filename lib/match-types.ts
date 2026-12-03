@@ -47,7 +47,10 @@ export interface MatchResponse {
     summary: string
     down_payment?: number | null
     home_type?: HomeType
+    plans_kids?: boolean
+    kids_in_years?: number | null
   }
+  follow_ups?: { key: string; label: string; question: string }[]
   budget?: {
     down_payment: number | null
     home_type: HomeType
