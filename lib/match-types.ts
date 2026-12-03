@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client"
 // If a save fails, the report is kept in this browser so the user never loses a result.
 
 export type Commute = "drive" | "transit"
+export type HomeType = "any" | "detached" | "attached" | "condo"
 
 export interface MatchMetrics {
   parks: number
@@ -14,6 +15,8 @@ export interface MatchMetrics {
   km_to_nearest_lrt: number
   // Nearest attraction, hospital, community centre and library. Older saved reports will not have this.
   nearest?: Record<string, { km: number | null; name: string | null }>
+  // Typical (median) City assessed value per home type, with how many homes it is based on.
+  values?: Record<string, { median: number | null; count: number }>
 }
 
 export interface MatchResult {
@@ -42,6 +45,17 @@ export interface MatchResponse {
     has_kids: boolean
     weights: Record<string, number>
     summary: string
+    down_payment?: number | null
+    home_type?: HomeType
+  }
+  budget?: {
+    down_payment: number | null
+    home_type: HomeType
+    ceiling: number | null
+    ceiling_with_closing: number | null
+    applied: boolean
+    eligible_count: number
+    note: string
   }
   weights: Record<string, number>
   branches: string[]
