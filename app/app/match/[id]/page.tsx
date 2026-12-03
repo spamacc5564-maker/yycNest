@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { BadgeCheck, Dog, Dumbbell, GraduationCap, HeartPulse, Info, Landmark, Library, TrainFront, Trees, TriangleAlert, Users, type LucideIcon } from "lucide-react"
+import { BadgeCheck, Building, Building2, Dog, Dumbbell, GraduationCap, HeartPulse, House, Info, Landmark, Library, TrainFront, Trees, TriangleAlert, Users, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -11,7 +11,7 @@ import { formatDate, getReport, type MatchResponse, type MatchResult, type Saved
 
 type Median = MatchResponse["city_median"]
 
-// Distance rows only appear for the facility types this person said matter (weight 7 or more).
+// Distance rows for the four Community Services facility types. A row shows whenever the data has a value.
 const FACILITY_ROWS: { key: string; icon: LucideIcon; fallback: string }[] = [
   { key: "attraction", icon: Landmark, fallback: "the nearest attraction" },
   { key: "hospital", icon: HeartPulse, fallback: "the nearest hospital" },
@@ -19,8 +19,15 @@ const FACILITY_ROWS: { key: string; icon: LucideIcon; fallback: string }[] = [
   { key: "library", icon: Library, fallback: "the nearest library" },
 ]
 
-function facts(r: MatchResult, m: Median, weights?: Record<string, number>): { icon: LucideIcon; label: string; median: string }[] {
-  const nearestRows = FACILITY_ROWS.filter((f) => (weights?.[f.key] ?? 0) >= 7).flatMap((f) => {
+const HOME_ROWS: { key: string; label: string; icon: LucideIcon }[] = [
+  { key: "detached", label: "Detached", icon: House },
+  { key: "attached", label: "Townhouse, duplex or fourplex", icon: Building },
+  { key: "condo", label: "Condo apartment", icon: Building2 },
+]
+const money = (n: number) => "$" + Math.round(n).toLocaleString("en-CA")
+
+function facts(r: MatchResult, m: Median): { icon: LucideIcon; label: string; median: string }[] {
+  const nearestRows = FACILITY_ROWS.flatMap((f) => {
     const n = r.metrics.nearest?.[f.key]
     if (!n || n.km == null) return []
     const med = m["km_to_nearest_" + f.key]
@@ -70,6 +77,16 @@ export default function MatchResultsPage() {
 
   const { response } = report
   const top = response.results ?? []
+  const budget = response.budget
+  const ceiling = budget?.ceiling ?? null
+  const understood: string[] = []
+  if (report.hasDog || response.profile?.has_dog) understood.push("Dog")
+  if (response.profile?.has_kids) understood.push("Kids")
+  if (response.profile?.commute_mode === "drive") understood.push("Drives")
+  if (response.profile?.commute_mode === "transit") understood.push("Takes transit")
+  if (budget?.down_payment) understood.push(`Down payment ${money(budget.down_payment)}`)
+  const homeLabel = HOME_ROWS.find((h) => h.key === budget?.home_type)?.label
+  if (homeLabel) understood.push(homeLabel)
 
   return (
     <div className="flex flex-col gap-8">
@@ -86,7 +103,29 @@ export default function MatchResultsPage() {
           <span className="font-medium text-foreground">You said:</span> &ldquo;{report.inputText}&rdquo;
         </p>
         {response.profile?.summary && <p className="max-w-3xl text-pretty text-muted-foreground">{response.profile.summary}</p>}
+        {understood.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">What we understood:</span>
+            {understood.map((u) => (
+              <Badge key={u} variant="secondary">
+                {u}
+              </Badge>
+            ))}
+          </div>
+        )}
       </div>
+
+      {budget && ceiling != null && budget.down_payment != null && (
+        <div className="rounded-lg border bg-background p-4 text-sm">
+          <p className="font-medium">Budget estimate</p>
+          <p className="mt-1 text-muted-foreground">
+            A {money(budget.down_payment)} down payment allows a purchase price of up to about {money(ceiling)} under the minimum down payment rule (5% of the first $500,000, 10% of the part up to $1.5 million, and 20% at $1.5 million and above).
+            {budget.ceiling_with_closing != null && ` If closing costs of about 2% also come out of the same savings, the ceiling is about ${money(budget.ceiling_with_closing)}.`}{" "}
+            {budget.applied ? `Only the ${budget.eligible_count} communities whose typical assessed value is at or under ${money(ceiling)} were ranked.` : budget.note}
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground">An estimate only, not mortgage approval or financial advice. Ask a lender or advisor.</p>
+        </div>
+      )}
 
       {response.verified ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -130,7 +169,7 @@ export default function MatchResultsPage() {
                 </span>
                 <p className="text-sm text-pretty">{r.why}</p>
                 <ul className="flex flex-col gap-2" aria-label="Real numbers">
-                  {facts(r, response.city_median, response.weights).map((f) => (
+                  {facts(r, response.city_median).map((f) => (
                     <li key={f.label} className="flex items-center justify-between gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
                       <span className="flex items-center gap-2">
                         <f.icon className="size-4 text-success" aria-hidden="true" />
@@ -140,6 +179,39 @@ export default function MatchResultsPage() {
                     </li>
                   ))}
                 </ul>
+                {r.metrics.values && (
+                  <div className="flex flex-col gap-2">
+                    <p className="text-sm font-medium">Typical assessed value</p>
+                    <ul className="flex flex-col gap-2">
+                      {HOME_ROWS.map((h) => {
+                        const v = r.metrics.values?.[h.key]
+                        const ok = v != null && v.median != null && v.count >= 5
+                        const within = ok && ceiling != null && (v.median as number) <= ceiling
+                        return (
+                          <li key={h.key} className="flex items-center justify-between gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
+                            <span className="flex items-center gap-2">
+                              <h.icon className="size-4 text-success" aria-hidden="true" />
+                              {h.label}
+                            </span>
+                            <span className="text-right text-xs">
+                              {ok ? (
+                                <>
+                                  <span className="font-medium text-foreground">{money(v.median as number)}</span>
+                                  <span className="text-muted-foreground">
+                                    {" "}· {v.count.toLocaleString("en-CA")} homes{within ? " · within budget" : ""}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-muted-foreground">Not enough homes</span>
+                              )}
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    <p className="text-xs text-muted-foreground">The City&apos;s assessed value is a tax valuation, not a sale price.</p>
+                  </div>
+                )}
                 <div className="rounded-lg border border-dashed p-3 text-sm">
                   <p className="font-medium">Trade-off</p>
                   <p className="mt-1 text-muted-foreground">{r.tradeoff}</p>
