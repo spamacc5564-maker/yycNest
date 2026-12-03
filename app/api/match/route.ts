@@ -578,20 +578,30 @@ async function runMatch(input: MatchInput) {
   const ceiling = downPayment ? ceilingFromDownPayment(downPayment) : null
   const ceilingClosing = downPayment ? ceilingWithClosingCosts(downPayment) : null
   const typesToCheck: string[] = wantedType === "any" ? HOME_TYPES.map((h) => h.key) : [wantedType]
+  const typeFilterOn = wantedType !== "any"
+  // A community only counts for a chosen home type if it has enough homes of that type to report a value.
+  const typeAvailable = (r: Row) => typesToCheck.some((t) => valueOf(r, t) != null && homesOf(r, t) >= MIN_HOMES_FOR_VALUE)
   const fits = (r: Row) =>
     ceiling != null &&
     typesToCheck.some((t) => valueOf(r, t) != null && homesOf(r, t) >= MIN_HOMES_FOR_VALUE && (valueOf(r, t) as number) <= ceiling)
-  const eligibleCount = ceiling != null ? rows.filter(fits).length : rows.length
-  const budgetApplied = ceiling != null && eligibleCount > 0
-  const eligible = (r: Row) => !budgetApplied || fits(r)
+  const passes = (r: Row) => (typeFilterOn ? typeAvailable(r) : true) && (ceiling != null ? fits(r) : true)
+  const eligibleCount = rows.filter(passes).length
+  const filterApplied = (typeFilterOn || ceiling != null) && eligibleCount > 0
+  const budgetApplied = ceiling != null && filterApplied
+  const eligible = (r: Row) => !filterApplied || passes(r)
   let budgetNote = ""
-  if (ceiling != null && !budgetApplied) {
+  if (ceiling != null && !filterApplied) {
     budgetNote = "No community has a typical assessed value under this budget for the home type you chose, so the budget was not used to narrow the list."
   } else if (budgetApplied && downPayment != null && ceiling != null) {
     branches.push(
       "H: budget, a $" + downPayment.toLocaleString("en-CA") + " down payment allows about $" + ceiling.toLocaleString("en-CA") +
         ", so only the " + eligibleCount + " communities with a typical assessed value at or under that were ranked",
     )
+  }
+  // Branch I: a chosen home type removes communities that have too few homes of that type.
+  if (typeFilterOn && filterApplied) {
+    const label = HOME_TYPES.find((h) => h.key === wantedType)?.label.toLowerCase()
+    branches.push("I: home type, only the " + eligibleCount + " communities with at least " + MIN_HOMES_FOR_VALUE + " " + label + " homes were ranked")
   }
   const budget = {
     down_payment: downPayment,
