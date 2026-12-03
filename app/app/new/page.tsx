@@ -2,15 +2,16 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { useRouter } from "next/navigation"
-import { Car, CheckCircle2, Circle, Dog, Dumbbell, GraduationCap, HeartPulse, Landmark, Library, TrainFront, Trees, TriangleAlert, Users } from "lucide-react"
+import { Building, Building2, Car, CheckCircle2, Circle, Dog, Dumbbell, GraduationCap, HeartPulse, House, Landmark, Library, PiggyBank, TrainFront, Trees, TriangleAlert, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { cn } from "@/lib/utils"
-import { saveReport, type Commute, type MatchResponse } from "@/lib/match-types"
+import { saveReport, type Commute, type HomeType, type MatchResponse } from "@/lib/match-types"
 
 const EXAMPLES = [
   "Moving from Toronto with a husky. I drive. I want parks and a rec centre.",
@@ -28,6 +29,13 @@ const PRIORITIES = [
   { key: "library", label: "Libraries", icon: Library },
 ] as const
 
+const HOME_OPTIONS: { value: HomeType; label: string; icon?: typeof House }[] = [
+  { value: "any", label: "Any" },
+  { value: "detached", label: "Detached", icon: House },
+  { value: "attached", label: "Townhouse or duplex", icon: Building },
+  { value: "condo", label: "Condo", icon: Building2 },
+]
+
 const STEPS = [
   { agent: "Data", text: "Loading City of Calgary data" },
   { agent: "Profile", text: "Reading your profile" },
@@ -42,6 +50,8 @@ export default function NewMatchPage() {
   const [hasDog, setHasDog] = useState(false)
   const [commute, setCommute] = useState<Commute>("drive")
   const [priorities, setPriorities] = useState<string[]>([])
+  const [downPayment, setDownPayment] = useState("")
+  const [homeType, setHomeType] = useState<HomeType>("any")
   const [loading, setLoading] = useState(false)
   const [step, setStep] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -69,6 +79,8 @@ export default function NewMatchPage() {
     // The stepper is a progress indicator. The real per-agent timings appear on the results page.
     timer.current = setInterval(() => setStep((s) => Math.min(s + 1, STEPS.length - 1)), 1100)
 
+    const dpDigits = Number(downPayment.replace(/[^\d.]/g, ""))
+    const dpNumber = Number.isFinite(dpDigits) && dpDigits > 0 ? dpDigits : undefined
     const extra = priorities.length
       ? ` Things that matter most to me: ${PRIORITIES.filter((p) => priorities.includes(p.key))
           .map((p) => p.label.toLowerCase())
@@ -79,7 +91,7 @@ export default function NewMatchPage() {
       const res = await fetch("/api/match", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.trim() + extra, hasDog, commute }),
+        body: JSON.stringify({ text: text.trim() + extra, hasDog, commute, downPayment: dpNumber, homeType }),
       })
       const data = (await res.json().catch(() => null)) as MatchResponse | null
       if (!data) throw new Error("The service took too long to respond.")
@@ -211,6 +223,41 @@ export default function NewMatchPage() {
             </div>
 
             <div className="flex flex-col gap-2">
+              <label htmlFor="dp" className="flex items-center gap-2 text-sm font-medium">
+                <PiggyBank className="size-4 text-success" aria-hidden="true" />
+                Down payment <span className="font-normal text-muted-foreground">(optional)</span>
+              </label>
+              <div className="relative">
+                <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">$</span>
+                <Input id="dp" inputMode="numeric" placeholder="e.g. 25,000" value={downPayment} onChange={(e) => setDownPayment(e.target.value)} className="pl-7" />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                We use it to estimate the highest price you could buy and to narrow communities by typical assessed home values. It is an estimate, not mortgage approval.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <p className="text-sm font-medium">Home type <span className="font-normal text-muted-foreground">(optional)</span></p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Home type">
+                {HOME_OPTIONS.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    aria-pressed={homeType === o.value}
+                    onClick={() => setHomeType(o.value)}
+                    className={cn(
+                      "flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                      homeType === o.value ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+                    )}
+                  >
+                    {o.icon && <o.icon className="size-4" aria-hidden="true" />}
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <p className="text-sm font-medium">What matters most? <span className="font-normal text-muted-foreground">(optional)</span></p>
               <div className="flex flex-wrap gap-2" role="group" aria-label="Priorities">
                 {PRIORITIES.map((p) => {
@@ -249,7 +296,7 @@ export default function NewMatchPage() {
             Find my communities
           </Button>
           <p className="text-xs text-muted-foreground">
-            We use parks, recreation, off-leash areas, schools, LRT access, and distances to attractions, hospitals, community centres and libraries. We do not cover safety, commute time, restaurants, clinics or housing prices.
+            We use parks, recreation, off-leash areas, schools, LRT access, distances to attractions, hospitals, community centres and libraries, and typical City assessed home values. We do not cover safety, commute time, restaurants, clinics or sale prices.
           </p>
         </div>
       </form>
