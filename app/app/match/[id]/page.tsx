@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import { BadgeCheck, Building, Building2, Dog, Dumbbell, GraduationCap, HeartPulse, House, Info, Landmark, Library, TrainFront, Trees, TriangleAlert, Users, type LucideIcon } from "lucide-react"
+import { ListingsPanel } from "@/components/app/listings-panel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { formatDate, getReport, type MatchResponse, type MatchResult, type SavedReport } from "@/lib/match-types"
+import { formatDate, getReport, saveReport, type MatchResponse, type MatchResult, type SavedReport } from "@/lib/match-types"
 
 type Median = MatchResponse["city_median"]
 
@@ -45,7 +46,10 @@ function facts(r: MatchResult, m: Median): { icon: LucideIcon; label: string; me
 
 export default function MatchResultsPage() {
   const params = useParams<{ id: string }>()
+  const router = useRouter()
   const [report, setReport] = useState<SavedReport | null | undefined>(undefined)
+  const [rerunning, setRerunning] = useState<string | null>(null)
+  const [rerunError, setRerunError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -76,12 +80,44 @@ export default function MatchResultsPage() {
   }
 
   const { response } = report
+
+  // "Yes, add this": run the same match again with one more priority, then open the new report.
+  async function rerun(f: { key: string; label: string }) {
+    if (!report) return
+    setRerunning(f.key)
+    setRerunError(null)
+    const text = report.inputText + " Also important to me: " + f.label + "."
+    try {
+      const res = await fetch("/api/match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          hasDog: report.hasDog,
+          commute: report.commute,
+          downPayment: report.response.budget?.down_payment ?? undefined,
+          homeType: report.response.budget?.home_type,
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as MatchResponse | null
+      if (!data || !res.ok || !data.ok) throw new Error(data?.error || "Something went wrong.")
+      const id = await saveReport({ inputText: text, hasDog: report.hasDog, commute: report.commute, response: data })
+      router.push(`/app/match/${id}`)
+    } catch (e) {
+      setRerunning(null)
+      setRerunError(e instanceof Error ? e.message : "Something went wrong.")
+    }
+  }
   const top = response.results ?? []
   const budget = response.budget
   const ceiling = budget?.ceiling ?? null
   const understood: string[] = []
   if (report.hasDog || response.profile?.has_dog) understood.push("Dog")
   if (response.profile?.has_kids) understood.push("Kids")
+  if (response.profile?.plans_kids) {
+    const yrs = response.profile.kids_in_years
+    understood.push(yrs ? `Planning kids in about ${yrs} years` : "Planning kids")
+  }
   if (response.profile?.commute_mode === "drive") understood.push("Drives")
   if (response.profile?.commute_mode === "transit") understood.push("Takes transit")
   if (budget?.down_payment) understood.push(`Down payment ${money(budget.down_payment)}`)
@@ -218,11 +254,32 @@ export default function MatchResultsPage() {
                   <p className="font-medium">Trade-off</p>
                   <p className="mt-1 text-muted-foreground">{r.tradeoff}</p>
                 </div>
+                <ListingsPanel community={r.community} ceiling={ceiling} homeType={budget?.home_type ?? "any"} />
               </CardContent>
             </Card>
           </li>
         ))}
       </ol>
+
+      {response.follow_ups && response.follow_ups.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>We noticed a few things</CardTitle>
+            <CardDescription>Say yes and we will run your match again with that added.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {response.follow_ups.map((f) => (
+              <div key={f.key} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted px-4 py-3 text-sm">
+                <span>{f.question}</span>
+                <Button size="sm" disabled={rerunning !== null} onClick={() => rerun(f)}>
+                  {rerunning === f.key ? "Running…" : `Yes, add ${f.label}`}
+                </Button>
+              </div>
+            ))}
+            {rerunError && <p className="text-sm text-destructive">{rerunError}</p>}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
