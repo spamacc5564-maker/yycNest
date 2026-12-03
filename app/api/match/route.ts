@@ -41,6 +41,46 @@ type Weights = Record<(typeof WEIGHT_KEYS)[number], number>
 const kmOf = (r: Row, k: string): number | null => (r as any)["km_to_nearest_" + k] ?? null
 const nameOf = (r: Row, k: string): string | null => (r as any)["nearest_" + k + "_name"] ?? null
 const defaultWeights = (): Weights => Object.fromEntries(WEIGHT_KEYS.map((k) => [k, 5])) as Weights
+
+// ---------- Budget and home values (plain code, never the AI) ----------
+type HomeType = "any" | "detached" | "attached" | "condo"
+const HOME_TYPES = [
+  { key: "detached", label: "Detached" },
+  { key: "attached", label: "Townhouse, duplex or fourplex" },
+  { key: "condo", label: "Condo apartment" },
+] as const
+const MIN_HOMES_FOR_VALUE = 5 // fewer homes than this and the ingest stores no median
+const valueOf = (r: Row, t: string): number | null => (r as any)["median_value_" + t] ?? null
+const homesOf = (r: Row, t: string): number => Number((r as any)["count_" + t] ?? 0)
+
+// Minimum down payment rule: 5% of the first $500,000, 10% of the part from $500,000 to $1.5M,
+// and 20% of the whole price at $1.5M or more. This returns the highest price a down payment allows.
+function ceilingFromDownPayment(d: number): number {
+  if (d >= 300000) return Math.round(d / 0.2)
+  if (d < 25000) return Math.round(d / 0.05)
+  return Math.min(1499999, Math.round(500000 + (d - 25000) / 0.1))
+}
+// The same rule if closing costs (assumed 2% of the price) must also come out of the same savings.
+function ceilingWithClosingCosts(s: number): number {
+  if (s >= 330000) return Math.round(s / 0.22)
+  if (s < 35000) return Math.round(s / 0.07)
+  return Math.min(1499999, Math.round((s + 25000) / 0.12))
+}
+function moneyFromText(t: string): number | null {
+  const m =
+    t.match(/\$?\s?(\d[\d,]*(?:\.\d+)?)\s?(k|thousand)?\s*(?:as\s+(?:a\s+)?)?(?:down\s?payment|down)\b/i) ||
+    t.match(/down\s?payment[^\d$]{0,25}\$?\s?(\d[\d,]*(?:\.\d+)?)\s?(k|thousand)?/i)
+  if (!m) return null
+  let n = Number(m[1].replace(/,/g, ""))
+  if (m[2]) n *= 1000
+  return Number.isFinite(n) && n >= 1000 && n <= 5000000 ? Math.round(n) : null
+}
+function homeTypeFromText(t: string): HomeType {
+  if (/condo|apartment/.test(t)) return "condo"
+  if (/townhouse|townhome|duplex|fourplex|row ?house/.test(t)) return "attached"
+  if (/detached|single[- ]family|\bhouse\b/.test(t)) return "detached"
+  return "any"
+}
 type Row = {
   community_name: string
   park_count: number
@@ -56,6 +96,8 @@ type MatchInput = {
   hasDog?: boolean
   commute?: "drive" | "transit" | "both"
   priorities?: Partial<Weights>
+  downPayment?: number
+  homeType?: HomeType
 }
 type Profile = {
   has_dog: boolean
@@ -63,6 +105,8 @@ type Profile = {
   has_kids: boolean
   weights: Weights
   summary: string
+  down_payment?: number | null
+  home_type?: HomeType
 }
 type Narration = {
   communities: { community: string; headline: string; why: string; tradeoff: string }[]
@@ -72,7 +116,7 @@ type TraceStep = { agent: string; status: string; ms: number; detail?: string }
 type Ctx = { deadline: number }
 
 const DATA_LIMITS =
-  "This tool uses City of Calgary open data on parks, recreation facilities, off-leash areas, schools, LRT access, and distances to attractions, public hospitals, community centres and libraries. It does not cover safety, commute time, restaurants, housing prices, clinics or family doctors."
+  "This tool uses City of Calgary open data on parks, recreation facilities, off-leash areas, schools, LRT access, distances to attractions, public hospitals, community centres and libraries, and typical City assessed home values (a tax valuation, not a sale price). It does not cover safety, commute time, restaurants, sale or listing prices, rents, clinics or family doctors."
 
 // ---------- Helpers ----------
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -247,6 +291,13 @@ function medians(rows: Row[]) {
     km_to_nearest_lrt: Math.round(med((r) => r.km_to_nearest_lrt ?? 0) * 100) / 100,
   }
   for (const f of FACILITIES) out["km_to_nearest_" + f.key] = Math.round(med((r) => kmOf(r, f.key) ?? 0) * 100) / 100
+  for (const h of HOME_TYPES) {
+    const vals = rows
+      .filter((r) => valueOf(r, h.key) != null && homesOf(r, h.key) >= MIN_HOMES_FOR_VALUE)
+      .map((r) => valueOf(r, h.key) as number)
+      .sort((a, b) => a - b)
+    if (vals.length) out["median_value_" + h.key] = vals[Math.floor(vals.length / 2)]
+  }
   return out as Record<string, number> & { park_count: number; rec_facility_count: number; offleash_count: number; school_count: number; km_to_nearest_lrt: number }
 }
 
@@ -266,6 +317,8 @@ function keywordProfile(input: MatchInput): Profile {
     commute_mode: transit ? "transit" : /\bdrive|driving|\bcar\b/.test(t) ? "drive" : "both",
     has_kids: /kids?|child|children/.test(t),
     weights,
+    down_payment: moneyFromText(t),
+    home_type: homeTypeFromText(t),
     summary: "Based on the details you gave (the AI profile reader was unavailable, so keywords were used).",
   }
 }
@@ -278,6 +331,10 @@ function plainNarration(top3: Scored[], med: ReturnType<typeof medians>): Narrat
       const nearest = FACILITIES.filter((f) => kmOf(r, f.key) != null)
         .map((f) => "the nearest " + f.one + " is " + kmOf(r, f.key) + " km away" + (nameOf(r, f.key) ? " (" + nameOf(r, f.key) + ")" : ""))
         .join("; ")
+      const vals = HOME_TYPES.filter((h) => valueOf(r, h.key) != null && homesOf(r, h.key) >= MIN_HOMES_FOR_VALUE)
+        .map((h) => h.label.toLowerCase() + " $" + Math.round(valueOf(r, h.key) as number).toLocaleString("en-CA"))
+        .join(", ")
+      const valuesText = vals ? " Typical assessed values: " + vals + " (assessed, not sale prices)." : ""
       return {
         community: r.community_name,
         headline: "Scores " + r.score + " out of 100 for your priorities",
@@ -302,7 +359,8 @@ function plainNarration(top3: Scored[], med: ReturnType<typeof medians>): Narrat
           " off-leash areas and " +
           med.school_count +
           " schools." +
-          (nearest ? " Within the city, " + nearest + "." : ""),
+          (nearest ? " Within the city, " + nearest + "." : "") +
+          valuesText,
         tradeoff: farLrt
           ? "The nearest LRT station is " + r.km_to_nearest_lrt + " km away (city median " + med.km_to_nearest_lrt + " km)."
           : "No major trade-offs in this data.",
@@ -318,10 +376,13 @@ async function profileAgent(ctx: Ctx, input: MatchInput) {
       "You are the Profile agent for YYC Nest, a tool that matches relocating employees to Calgary communities. " +
       "Read the person's description and return ONLY a JSON object with this shape: " +
       '{"has_dog":boolean,"commute_mode":"drive"|"transit"|"both","has_kids":boolean,' +
+      '"down_payment":number|null,"home_type":"any"|"detached"|"attached"|"condo",' +
       '"weights":{' + WEIGHT_KEYS.map((k) => '"' + k + '":0-10').join(",") + "}," +
       '"summary":"one plain sentence describing what this person wants"}. ' +
       "Weights express how much each measurable factor matters to them (parks, recreation facilities, off-leash dog areas, schools, LRT access, and these distance factors: " + FACILITIES.map((f) => f.key + " = " + f.meaning).join("; ") + "). If the person lists things that matter most, give those factors 8 or higher. " +
-      "Use 5 for a factor they did not mention. Do not invent facts they did not state.",
+      "Use 5 for a factor they did not mention. Do not invent facts they did not state. " +
+      "down_payment is the dollar amount they say they can put down (about 25k means 25000), or null if they did not say; never guess it. " +
+      "home_type: detached = single detached house; attached = townhouse, duplex or fourplex; condo = apartment condo; any = not stated.",
     contents: userMsg(
       JSON.stringify({
         description: input.text,
@@ -334,7 +395,7 @@ async function profileAgent(ctx: Ctx, input: MatchInput) {
 }
 
 // ---------- Agent 2: Ranking (tool use) ----------
-async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weights) {
+async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weights, eligible: (r: Row) => boolean) {
   const tools = [
     {
       functionDeclarations: [
@@ -379,7 +440,7 @@ async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weight
       contents.push({ role: "model", parts })
       const responses = calls.map((c) => {
         toolCalls++
-        top10 = scoreCommunities(rows, weights).slice(0, 10)
+        top10 = scoreCommunities(rows, weights).filter(eligible).slice(0, 10)
         return {
           functionResponse: {
             ...(c.functionCall.id ? { id: c.functionCall.id } : {}),
@@ -406,7 +467,7 @@ async function rankingAgent(ctx: Ctx, rows: Row[], profile: any, weights: Weight
     break
   }
   // Branch: agent output was unusable, so fall back to pure score order.
-  return { top3: scoreCommunities(rows, weights).slice(0, 3), toolCalls, fallback: true }
+  return { top3: scoreCommunities(rows, weights).filter(eligible).slice(0, 3), toolCalls, fallback: true }
 }
 
 // ---------- Agent 3: Narrator ----------
@@ -416,7 +477,8 @@ async function narratorAgent(ctx: Ctx, profile: any, top3: Scored[], med: any, i
       "You are the Narrator agent for YYC Nest. Voice: friendly, plain, evidence-first. " +
       "Explain why each community fits this person. Use ONLY numbers that appear in the data you are given " +
       "(the community's own metrics, its score, or the city median). Never mention safety, crime, commute times, restaurants, " +
-      "prices, or anything not in the data. Never say a community has a feature the data does not show. " +
+      "sale prices, listings, or anything not in the data. Never say a community has a feature the data does not show. " +
+      "Typical assessed values (median_value_detached, median_value_attached, median_value_condo, with count_* homes behind each) are the City's tax valuations, NOT sale prices or appraisals: always call them assessed values, only use a home type with at least 5 homes, and name the type (detached; townhouse, duplex or fourplex; condo). If profile.budget.applied is true you may say a type's typical assessed value is at or under profile.budget.ceiling, using the exact numbers. " +
       "The tradeoff must be a real weakness for THIS person, for example a factor they care about where the community is below the city median. " +
       "Being closer or better than the city median is NOT a tradeoff. If there is no real weakness, write exactly: No major trade-offs in this data. " +
       "When a city median is 0, do not write 'median of 0'. Say that at least half of Calgary communities have none. " +
@@ -437,17 +499,17 @@ async function narratorAgent(ctx: Ctx, profile: any, top3: Scored[], med: any, i
 }
 
 // ---------- Agent 4: Verifier ----------
-async function verifierAgent(ctx: Ctx, narration: any, top3: Scored[], med: any) {
+async function verifierAgent(ctx: Ctx, narration: any, top3: Scored[], med: any, budget?: any) {
   const data = await callGemini(ctx, {
     system:
       "You are the Verifier agent for YYC Nest. Check every number and factual claim in the narration against the data rows and city medians. " +
       "A claim fails if a number does not match the data (rounding to the same value is fine), if it states a feature the data does not show, " +
-      "or if it mentions safety, commute time, restaurants, or prices. " +
+      "or if it mentions safety, commute time, restaurants, sale prices or listings, or if it calls an assessed value a price or an appraisal (assessed values are fine when called assessed values). Budget claims must match budget.ceiling in the data. " +
       "If a city median is 0, the statement that at least half of Calgary communities have none is supported by the data. " +
       "Distance factors are to the nearest named facility only; flag any claim about hours, services, wait times, quality, collections, clinics or family doctors. " +
       "Return ONLY JSON: " +
       '{"ok":boolean,"issues":[{"community":"name","claim":"the claim","problem":"what is wrong","fix":"what the data actually says"}]}',
-    contents: userMsg(JSON.stringify({ narration, rows: top3, city_median: med })),
+    contents: userMsg(JSON.stringify({ narration, rows: top3, city_median: med, budget })),
     json: true,
   })
   return parseJson<Verdict>(textOf(data))
@@ -506,18 +568,53 @@ async function runMatch(input: MatchInput) {
   }
 
   const med = medians(rows)
+
+  // Branch H: budget. The AI only reads the number; the arithmetic below is plain code.
+  const dpRaw = input.downPayment ?? profile.down_payment
+  const downPayment =
+    typeof dpRaw === "number" && Number.isFinite(dpRaw) && dpRaw >= 1000 && dpRaw <= 5000000 ? Math.round(dpRaw) : null
+  const isType = (x: any) => ["detached", "attached", "condo"].includes(String(x))
+  const wantedType: HomeType = isType(input.homeType) ? (input.homeType as HomeType) : isType(profile.home_type) ? (profile.home_type as HomeType) : "any"
+  const ceiling = downPayment ? ceilingFromDownPayment(downPayment) : null
+  const ceilingClosing = downPayment ? ceilingWithClosingCosts(downPayment) : null
+  const typesToCheck: string[] = wantedType === "any" ? HOME_TYPES.map((h) => h.key) : [wantedType]
+  const fits = (r: Row) =>
+    ceiling != null &&
+    typesToCheck.some((t) => valueOf(r, t) != null && homesOf(r, t) >= MIN_HOMES_FOR_VALUE && (valueOf(r, t) as number) <= ceiling)
+  const eligibleCount = ceiling != null ? rows.filter(fits).length : rows.length
+  const budgetApplied = ceiling != null && eligibleCount > 0
+  const eligible = (r: Row) => !budgetApplied || fits(r)
+  let budgetNote = ""
+  if (ceiling != null && !budgetApplied) {
+    budgetNote = "No community has a typical assessed value under this budget for the home type you chose, so the budget was not used to narrow the list."
+  } else if (budgetApplied && downPayment != null && ceiling != null) {
+    branches.push(
+      "H: budget, a $" + downPayment.toLocaleString("en-CA") + " down payment allows about $" + ceiling.toLocaleString("en-CA") +
+        ", so only the " + eligibleCount + " communities with a typical assessed value at or under that were ranked",
+    )
+  }
+  const budget = {
+    down_payment: downPayment,
+    home_type: wantedType,
+    ceiling,
+    ceiling_with_closing: ceilingClosing,
+    applied: budgetApplied,
+    eligible_count: eligibleCount,
+    note: budgetNote,
+  }
+
   const profileForRanking = { ...profile, has_dog: hasDog, commute_mode: commute }
   const rk = await step(
     "Ranking",
-    () => rankingAgent(ctx, rows, profileForRanking, w),
+    () => rankingAgent(ctx, rows, { ...profileForRanking, budget }, w, eligible),
     (r) => r.toolCalls + " tool call(s)" + (r.fallback ? ", used score-order fallback" : ""),
   )
   // Branch C: ranking agent failed or gave unusable output, so use pure score order.
-  const ranked = rk.ok ? rk.value : { top3: scoreCommunities(rows, w).slice(0, 3), toolCalls: 0, fallback: true }
+  const ranked = rk.ok ? rk.value : { top3: scoreCommunities(rows, w).filter(eligible).slice(0, 3), toolCalls: 0, fallback: true }
   if (ranked.fallback) branches.push("C: ranking agent output unusable, fell back to score order")
   const top3 = ranked.top3
 
-  const profileForNarration = { ...profile, has_dog: hasDog, commute_mode: commute, weights: w }
+  const profileForNarration = { ...profile, has_dog: hasDog, commute_mode: commute, weights: w, budget }
   const nr = await step("Narrator", () => narratorAgent(ctx, profileForNarration, top3, med))
   let narration: Narration = nr.ok ? nr.value : plainNarration(top3, med)
   let verdict: Verdict
@@ -528,7 +625,7 @@ async function runMatch(input: MatchInput) {
     branches.push("F: Narrator agent unavailable, explanations written directly from the data")
     verdict = { ok: false, issues: ["The AI explanations were unavailable, so these were generated directly from City data."] }
   } else {
-    const vr = await step("Verifier", () => verifierAgent(ctx, narration, top3, med), (v) =>
+    const vr = await step("Verifier", () => verifierAgent(ctx, narration, top3, med, budget), (v) =>
       v.ok ? "all claims verified" : (v.issues?.length ?? 0) + " issue(s) found",
     )
     if (vr.ok) {
@@ -547,7 +644,7 @@ async function runMatch(input: MatchInput) {
     const rev = await step("Narrator (revision)", () => narratorAgent(ctx, profileForNarration, top3, med, verdict.issues))
     if (rev.ok) {
       narration = rev.value
-      const re = await step("Verifier (recheck)", () => verifierAgent(ctx, narration, top3, med), (v) =>
+      const re = await step("Verifier (recheck)", () => verifierAgent(ctx, narration, top3, med, budget), (v) =>
         v.ok ? "all claims verified" : (v.issues?.length ?? 0) + " issue(s) remain",
       )
       if (re.ok) verdict = re.value
@@ -568,6 +665,7 @@ async function runMatch(input: MatchInput) {
         off_leash_areas: r.offleash_count,
         schools: r.school_count,
         km_to_nearest_lrt: r.km_to_nearest_lrt === null ? null : Math.round(r.km_to_nearest_lrt * 100) / 100,
+        values: Object.fromEntries(HOME_TYPES.map((h) => [h.key, { median: valueOf(r, h.key), count: homesOf(r, h.key) }])),
         nearest: Object.fromEntries(
           FACILITIES.map((f) => [
             f.key,
@@ -583,7 +681,8 @@ async function runMatch(input: MatchInput) {
 
   return {
     ok: true,
-    profile: { ...profile, has_dog: hasDog, commute_mode: commute },
+    profile: { ...profile, has_dog: hasDog, commute_mode: commute, down_payment: downPayment, home_type: wantedType },
+    budget,
     weights: w,
     branches,
     city_median: med,
