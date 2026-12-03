@@ -86,6 +86,8 @@ export default function MatchResultsPage() {
   if (response.profile?.commute_mode === "transit") understood.push("Takes transit")
   if (budget?.down_payment) understood.push(`Down payment ${money(budget.down_payment)}`)
   const homeLabel = HOME_ROWS.find((h) => h.key === budget?.home_type)?.label
+  // "Any" shows all three home types; a chosen type shows only that one.
+  const shownHomes = budget && budget.home_type !== "any" ? HOME_ROWS.filter((h) => h.key === budget.home_type) : HOME_ROWS
   if (homeLabel) understood.push(homeLabel)
 
   return (
@@ -183,7 +185,7 @@ export default function MatchResultsPage() {
                   <div className="flex flex-col gap-2">
                     <p className="text-sm font-medium">Typical assessed value</p>
                     <ul className="flex flex-col gap-2">
-                      {HOME_ROWS.map((h) => {
+                      {shownHomes.map((h) => {
                         const v = r.metrics.values?.[h.key]
                         const ok = v != null && v.median != null && v.count >= 5
                         const within = ok && ceiling != null && (v.median as number) <= ceiling
