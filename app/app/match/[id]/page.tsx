@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { BadgeCheck, Building, Building2, Dog, Dumbbell, GraduationCap, HeartPulse, House, Info, Landmark, Library, TrainFront, Trees, TriangleAlert, Users, type LucideIcon } from "lucide-react"
+import { AddressCheck } from "@/components/app/address-check"
 import { ListingsPanel } from "@/components/app/listings-panel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -280,6 +281,16 @@ export default function MatchResultsPage() {
           </CardContent>
         </Card>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Check a specific address</CardTitle>
+          <CardDescription>Already looking at a home? See its City assessed value and how its community fits what you told us.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <AddressCheck weights={response.weights} ceiling={ceiling} homeType={budget?.home_type ?? "any"} />
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
