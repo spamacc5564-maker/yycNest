@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 
 const NAV_LINKS = [
   { href: "#how-it-works", label: "How it works" },
-  { href: "#for-employers", label: "For employers" },
+  { href: "#for-realtors", label: "For realtors" },
 ]
 
 export function SiteNavbar() {
