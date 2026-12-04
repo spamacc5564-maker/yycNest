@@ -4,17 +4,17 @@ const STEPS = [
   {
     icon: MessageSquareText,
     title: "Describe your life",
-    body: "Write a sentence or two about your household, how you get around and what you want nearby. No forms full of checkboxes.",
+    body: "Write a sentence or two about your household, how you get around, your down payment and what you want nearby. No forms full of checkboxes.",
   },
   {
     icon: Sparkles,
-    title: "Four AI agents score every community",
-    body: "Profile, Ranking, Narrator and Verifier agents read your needs and score 200+ Calgary communities against City open data.",
+    title: "Four AI agents work on your match",
+    body: "A Profile agent reads your needs, a Ranking agent runs our scoring tool over 200+ Calgary communities, a Narrator explains the picks and a Verifier checks every number against City data.",
   },
   {
     icon: ListOrdered,
     title: "Get your top 3 with the numbers",
-    body: "See why each community fits, the real counts behind it and the trade-off you should know about before you visit.",
+    body: "See why each community fits, the real numbers behind it, typical assessed home values and the trade-off you should know about. Then look at current listings within your budget.",
   },
 ]
 
