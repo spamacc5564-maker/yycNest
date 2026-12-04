@@ -3,7 +3,7 @@ import { Hero } from "@/components/landing/hero"
 import { HowItWorks } from "@/components/landing/how-it-works"
 import { Coverage } from "@/components/landing/coverage"
 import { ChatGptComparison } from "@/components/landing/chatgpt-comparison"
-import { ForEmployers } from "@/components/landing/for-employers"
+import { ForRealtors } from "@/components/landing/for-realtors"
 import { SiteFooter } from "@/components/landing/site-footer"
 
 export default function HomePage() {
@@ -15,7 +15,7 @@ export default function HomePage() {
         <HowItWorks />
         <Coverage />
         <ChatGptComparison />
-        <ForEmployers />
+        <ForRealtors />
       </main>
       <SiteFooter />
     </>
