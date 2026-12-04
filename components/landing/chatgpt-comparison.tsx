@@ -3,7 +3,7 @@ import { Check, Minus } from "lucide-react"
 const ROWS = [
   {
     feature: "Uses current City data",
-    detail: "Pulled from the Calgary Open Data Portal, with the update date on every report.",
+    detail: "Pulled from the Calgary Open Data Portal, not from what a model remembers.",
     generic: "Relies on whatever it saw during training.",
   },
   {
@@ -17,8 +17,13 @@ const ROWS = [
     generic: "Can state outdated or invented facts confidently.",
   },
   {
-    feature: "Saves your shortlist",
-    detail: "Keep reports and compare communities side by side.",
+    feature: "Turns a down payment into a budget",
+    detail: "Estimates the highest price you could buy, then shows typical assessed values and current listings within it.",
+    generic: "Cannot see current listings or City assessment data.",
+  },
+  {
+    feature: "Saves every report",
+    detail: "Come back to past matches any time from your account.",
     generic: "Answers disappear into a long chat history.",
   },
 ]
