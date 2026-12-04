@@ -16,9 +16,9 @@ export function Hero() {
             Find your Calgary community
           </h1>
           <p className="max-w-xl text-lg leading-relaxed text-pretty text-muted-foreground">
-            Tell us how you live in plain language. We match it to real City data on parks,
-            recreation, off-leash areas, schools and LRT access, then show you the top 3
-            communities with the numbers behind each pick.
+            Tell us how you live in plain language, and your down payment if you are buying. We match
+            it to real City data on parks, recreation, schools, LRT access and nearby amenities, then
+            show you the top 3 communities with the numbers behind each pick.
           </p>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <Button size="lg" className="h-11 px-5 text-base" render={<Link href="/app/new" />} nativeButton={false}>
@@ -35,7 +35,7 @@ export function Hero() {
               See how it works
             </Button>
           </div>
-          <p className="text-sm text-muted-foreground">Free for employees whose company offers YYC Nest.</p>
+          <p className="text-sm text-muted-foreground">Free to try while we are in beta.</p>
         </div>
         <ExampleResultCard />
       </div>
