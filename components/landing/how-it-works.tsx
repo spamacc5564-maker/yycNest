@@ -1,47 +1,57 @@
-import { MessageSquareText, Sparkles, ListOrdered } from "lucide-react"
+import { House, MapPin, MessageSquareText, Search } from 'lucide-react'
 
 const STEPS = [
   {
+    title: 'Describe your life',
+    body: 'A sentence about how you live, whether you have a dog, how you commute, and optionally a down payment and home type.',
     icon: MessageSquareText,
-    title: "Describe your life",
-    body: "Write a sentence or two about your household, how you get around, your down payment and what you want nearby. No forms full of checkboxes.",
   },
   {
-    icon: Sparkles,
-    title: "Four AI agents work on your match",
-    body: "A Profile agent reads your needs, a Ranking agent runs our scoring tool over 200+ Calgary communities, a Narrator explains the picks and a Verifier checks every number against City data.",
+    title: 'Get your top 3',
+    body: 'Every one of 223 communities is scored. The top 3 come with a headline, the reasons, the real numbers and the trade-off.',
+    icon: Search,
   },
   {
-    icon: ListOrdered,
-    title: "Get your top 3 with the numbers",
-    body: "See why each community fits, the real numbers behind it, typical assessed home values and the trade-off you should know about. Then look at current listings within your budget.",
+    title: 'Go deeper',
+    body: 'See current listings within your budget from one realtor feed, check a specific address, or answer follow-up questions to re-rank.',
+    icon: House,
   },
 ]
 
 export function HowItWorks() {
   return (
-    <section id="how-it-works" className="scroll-mt-20 py-20">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="max-w-2xl">
-          <p className="text-sm font-semibold text-success">How it works</p>
-          <h2 className="mt-2 text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
-            From a few sentences to a shortlist you can trust
+    <section id="how" className="scroll-mt-20 bg-background py-20 sm:py-28">
+      <div className="mx-auto max-w-6xl px-5">
+        <div className="reveal flex max-w-2xl flex-col gap-3">
+          <p className="text-sm font-semibold uppercase tracking-widest text-primary">How it works</p>
+          <h2 className="text-balance font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
+            From a sentence to a shortlist of three, with the receipts.
           </h2>
         </div>
-        <ol className="mt-12 grid gap-6 md:grid-cols-3">
-          {STEPS.map((step, i) => (
-            <li key={step.title} className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <step.icon className="size-5" aria-hidden="true" />
-                </span>
-                <span className="text-sm font-medium text-muted-foreground">Step {i + 1}</span>
-              </div>
-              <h3 className="text-lg font-semibold">{step.title}</h3>
-              <p className="leading-relaxed text-muted-foreground">{step.body}</p>
-            </li>
-          ))}
+        <ol className="mt-14 grid gap-6 md:grid-cols-3">
+          {STEPS.map((step, index) => {
+            const Icon = step.icon
+            return (
+              <li
+                key={step.title}
+                className="reveal group relative flex flex-col gap-4 rounded-2xl border bg-card p-6 transition-all duration-300 hover:-translate-y-1 hover:border-foreground/30 hover:shadow-lg"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex size-12 items-center justify-center rounded-xl bg-accent text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                    <Icon className="size-6" aria-hidden="true" />
+                  </span>
+                  <span className="font-display text-sm font-bold text-muted-foreground">Step {index + 1}</span>
+                </div>
+                <h3 className="font-display text-xl font-bold">{step.title}</h3>
+                <p className="leading-relaxed text-muted-foreground">{step.body}</p>
+              </li>
+            )
+          })}
         </ol>
+        <p className="reveal mt-8 flex items-start gap-2 text-sm text-muted-foreground">
+          <MapPin className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+          Every match is saved to your account so you can come back to it later.
+        </p>
       </div>
     </section>
   )

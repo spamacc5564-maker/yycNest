@@ -1,32 +1,51 @@
-import Link from "next/link"
-import { cn } from "@/lib/utils"
+import Link from 'next/link'
+import { cn } from '@/lib/utils'
 
 export function LogoMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 40 40" className={cn("size-8", className)} aria-hidden="true" focusable="false">
-      <circle cx="20" cy="20" r="20" fill="#1F5F8B" />
-      <path d="M10 19.5 20 11l10 8.5V29a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 10 29v-9.5Z" fill="#FFFFFF" />
-      <path d="M8.5 20.2 20 10.4l11.5 9.8" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      <rect x="17" y="21.5" width="6" height="9" rx="1.2" fill="#2E8B6E" />
-      <circle cx="27.5" cy="12.5" r="3.2" fill="#E8A33D" stroke="#1F5F8B" strokeWidth="1.2" />
+    <svg
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      className={cn('size-8 shrink-0', className)}
+    >
+      <path
+        d="M16 2c-6.1 0-11 4.8-11 10.8C5 21 16 30 16 30s11-9 11-17.2C27 6.8 22.1 2 16 2z"
+        fill="var(--primary)"
+      />
+      <path
+        d="M10 14.5l6-5 6 5V20h-4v-3.5h-4V20h-4z"
+        fill="var(--primary-foreground)"
+      />
     </svg>
   )
 }
 
-export function Logo({ href = "/", className }: { href?: string; className?: string }) {
+export function Logo({
+  className,
+  href = '/',
+  showWordmark = true,
+}: {
+  className?: string
+  href?: string
+  showWordmark?: boolean
+}) {
   return (
     <Link
       href={href}
       className={cn(
-        "flex items-center gap-2 rounded-lg font-semibold tracking-tight text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+        'group inline-flex items-center gap-2 rounded-md text-foreground',
         className,
       )}
       aria-label="YYC Nest home"
     >
-      <LogoMark />
-      <span className="text-lg">
-        YYC <span className="text-primary">Nest</span>
-      </span>
+      <LogoMark className="transition-transform duration-300 group-hover:-translate-y-0.5" />
+      {showWordmark && (
+        <span className="font-display text-lg font-extrabold tracking-tight">
+          YYC<span className="text-primary"> Nest</span>
+        </span>
+      )}
     </Link>
   )
 }
+
+export default Logo

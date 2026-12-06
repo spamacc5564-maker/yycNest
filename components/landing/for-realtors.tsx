@@ -1,107 +1,108 @@
-"use client"
+'use client'
 
-import { useState, type FormEvent } from "react"
-import { CheckCircle2, Clock, HeartHandshake, ShieldCheck } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Field, FieldError, FieldLabel } from "@/components/ui/field"
+import { useState } from 'react'
+import { Check, LoaderCircle, Mail, TriangleAlert } from 'lucide-react'
 
-const POINTS = [
-  { icon: Clock, text: "Narrow a buyer's search to a few communities before any home tours." },
-  { icon: ShieldCheck, text: "Every pick comes with real numbers, checked against City open data." },
-  { icon: HeartHandshake, text: "Show buyers you listened to how they live, not only what they can spend." },
-]
+type Status = 'idle' | 'loading' | 'success' | 'error'
 
 export function ForRealtors() {
-  const [email, setEmail] = useState("")
-  const [website, setWebsite] = useState("") // hidden field: real people leave it empty
+  const [email, setEmail] = useState('')
+  const [website, setWebsite] = useState('')
+  const [status, setStatus] = useState<Status>('idle')
   const [error, setError] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const [joined, setJoined] = useState(false)
 
-  async function handleSubmit(e: FormEvent) {
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setError("Enter a valid email, like name@brokerage.ca.")
-      return
-    }
+    setStatus('loading')
     setError(null)
-    setSending(true)
     try {
-      const res = await fetch("/api/waitlist", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+      const res = await fetch('/api/waitlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, website }),
       })
-      const json = await res.json().catch(() => null)
-      if (!res.ok || !json?.ok) throw new Error(json?.error || "Something went wrong. Please try again.")
-      setJoined(true)
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(data?.error ?? 'Something went wrong. Please try again.')
+      }
+      setStatus('success')
+      setEmail('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.")
-    } finally {
-      setSending(false)
+      setStatus('error')
+      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     }
   }
 
   return (
-    <section id="for-realtors" aria-labelledby="realtors-title" className="scroll-mt-20 pb-20">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="grid gap-10 rounded-3xl bg-primary p-8 text-primary-foreground sm:p-12 lg:grid-cols-2">
-          <div className="flex flex-col gap-4">
-            <p className="text-sm font-semibold text-highlight">For realtors</p>
-            <h2 id="realtors-title" className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
-              Help your buyers choose where to live.
-            </h2>
-            <p className="leading-relaxed text-primary-foreground/85">
-              YYC Nest turns a buyer&apos;s lifestyle and down payment into a ranked, verified shortlist of
-              Calgary communities, with typical assessed values and current listings within their budget.
-            </p>
-            <ul className="mt-2 flex flex-col gap-3">
-              {POINTS.map((p) => (
-                <li key={p.text} className="flex gap-3 text-sm leading-relaxed">
-                  <p.icon className="mt-0.5 size-4 shrink-0 text-highlight" aria-hidden="true" />
-                  {p.text}
-                </li>
-              ))}
-            </ul>
+    <section id="realtors" className="scroll-mt-20 bg-accent py-20 sm:py-24">
+      <div className="mx-auto flex max-w-6xl flex-col gap-10 px-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="reveal flex max-w-xl flex-col gap-3">
+          <p className="text-sm font-semibold uppercase tracking-widest text-primary">For realtors</p>
+          <h2 className="text-balance font-display text-4xl font-extrabold tracking-tight">
+            Want your listings in front of people who already know where they fit?
+          </h2>
+          <p className="leading-relaxed text-muted-foreground">
+            Join the waitlist and we will reach out when we open up more listing feeds.
+          </p>
+        </div>
+
+        <form onSubmit={onSubmit} className="reveal flex w-full max-w-md flex-col gap-3" noValidate>
+          <div aria-hidden="true" className="absolute -left-[9999px] size-px overflow-hidden">
+            <label htmlFor="realtor-website">Website</label>
+            <input
+              id="realtor-website"
+              name="website"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+            />
           </div>
-          <div className="flex flex-col justify-center rounded-2xl bg-background p-6 text-foreground shadow-lg">
-            {joined ? (
-              <div role="status" className="flex flex-col items-start gap-3">
-                <CheckCircle2 className="size-8 text-success" aria-hidden="true" />
-                <h3 className="text-lg font-semibold">{"You're on the list"}</h3>
-                <p className="text-sm text-muted-foreground">We will email {email} when realtor access opens.</p>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-                <h3 className="text-lg font-semibold">Request realtor access</h3>
-                <Field data-invalid={!!error || undefined}>
-                  <FieldLabel htmlFor="waitlist-email">Email</FieldLabel>
-                  <Input
-                    id="waitlist-email"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="you@brokerage.ca"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    aria-invalid={!!error || undefined}
-                    className="h-10"
-                  />
-                  {error && <FieldError>{error}</FieldError>}
-                </Field>
-                <div className="hidden" aria-hidden="true">
-                  <label htmlFor="waitlist-website">Website</label>
-                  <input id="waitlist-website" tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
-                </div>
-                <Button type="submit" size="lg" className="h-10" disabled={sending}>
-                  {sending ? "Sending…" : "Join the list"}
-                </Button>
-                <p className="text-xs text-muted-foreground">We only use your email to tell you when realtor access opens.</p>
-              </form>
+          <label htmlFor="realtor-email" className="text-sm font-semibold">
+            Work email
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="relative flex-1">
+              <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <input
+                id="realtor-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@brokerage.ca"
+                className="h-12 w-full rounded-xl border border-input bg-card pl-10 pr-3 text-base outline-none transition-shadow focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={status === 'loading' || !email}
+              className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-primary px-6 font-semibold text-primary-foreground transition-all hover:-translate-y-0.5 hover:shadow-md disabled:pointer-events-none disabled:opacity-60"
+            >
+              {status === 'loading' && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+              Join waitlist
+            </button>
+          </div>
+          <div aria-live="polite" className="min-h-6 text-sm">
+            {status === 'success' && (
+              <p className="flex items-center gap-2 font-medium text-success">
+                <Check className="size-4" aria-hidden="true" />
+                {"You're on the list. Thanks!"}
+              </p>
+            )}
+            {status === 'error' && error && (
+              <p className="flex items-center gap-2 font-medium text-destructive">
+                <TriangleAlert className="size-4" aria-hidden="true" />
+                {error}
+              </p>
             )}
           </div>
-        </div>
+        </form>
       </div>
     </section>
   )
 }
+
+export default ForRealtors
