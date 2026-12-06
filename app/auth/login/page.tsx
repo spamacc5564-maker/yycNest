@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Log in" }
 
 export default function LoginPage() {
   return (
-    <AuthShell title="Welcome back" description="Log in to see your matches and shortlist.">
+    <AuthShell title="Welcome back" description="Log in to see your saved matches.">
       <AuthForm mode="login" />
     </AuthShell>
   )
